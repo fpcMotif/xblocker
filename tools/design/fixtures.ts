@@ -1,4 +1,3 @@
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { AxeBuilder } from "@axe-core/playwright";
@@ -6,10 +5,7 @@ import { test as base, chromium, type BrowserContext, type Page } from "@playwri
 
 import { FIXTURE_URL, statusPageHtml, type HostTheme } from "./x-fixture.ts";
 
-const EXTENSION_DIR = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../.output/chrome-mv3",
-);
+const EXTENSION_DIR = fileURLToPath(new URL("../../.output/chrome-mv3", import.meta.url));
 
 type StorageSeed = Record<string, unknown>;
 
@@ -28,7 +24,6 @@ type DesignFixtures = {
 };
 
 export const test = base.extend<DesignFixtures>({
-  // oxlint-disable-next-line no-empty-pattern
   context: async ({}, use) => {
     const context = await chromium.launchPersistentContext("", {
       channel: "chromium",
@@ -79,8 +74,7 @@ export const test = base.extend<DesignFixtures>({
     });
   },
 
-  openStatusPage: async ({ context, extensionId }, use) => {
-    void extensionId;
+  openStatusPage: async ({ context, extensionId: _extensionId }, use) => {
     await use(async (options) => {
       const page = await context.newPage();
       await page.setViewportSize({ width: 1280, height: 800 });

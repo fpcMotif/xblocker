@@ -123,7 +123,7 @@ function readKey<T>(key: string): Promise<T | undefined> {
   return new Promise((resolve, reject) => {
     // Annotate the (inherently untyped) storage result so the value flows out as T
     // without an unsafe assertion.
-    chrome.storage.local.get(key, (result?: { [storageKey: string]: T | undefined }) => {
+    chrome.storage.local.get(key, (result: { [storageKey: string]: T | undefined } | undefined) => {
       // Real chrome runs this callback after get() returns, so a throw here would
       // escape the promise and leave the mutation chain waiting forever.
       if (result === undefined) {
@@ -227,7 +227,7 @@ export function createBlockedStore(): BlockedStore {
         if (lastAction) {
           const item: OutboxItem = {
             accountKey: storeKey,
-            ...(merged.xUserId ? { xUserId: merged.xUserId } : {}),
+            ...(merged.xUserId ? { xUserId: merged.xUserId } : undefined),
             handle: merged.handle,
             idUnknown: merged.idUnknown,
             action: lastAction,
@@ -307,7 +307,7 @@ export function createBlockedStore(): BlockedStore {
               idUnknown: row.idUnknown,
               // A handle-keyed cloud row stores "@handle" in xUserId as its key; locally
               // that is not a real id, so only keep xUserId when the id is actually known.
-              ...(!row.idUnknown && row.xUserId ? { xUserId: row.xUserId } : {}),
+              ...(!row.idUnknown && row.xUserId ? { xUserId: row.xUserId } : undefined),
               firstActionAt: row.firstActionAt,
               lastActionAt: row.lastActionAt,
               blockCount: row.blockCount,
