@@ -87,7 +87,7 @@ The type error, `packages/storage/blocked-store.ts:126`:
 ### Facts the advisor confirmed before writing this plan
 
 - `bun lint` reads `bunfig.toml`'s `[lint]` section when no `.oxlintrc.json` exists. The section accepts `typeAware`, `plugins`, `ignorePatterns`, `[lint.categories]`, `[lint.rules]`, and `[[lint.overrides]]` (`files` plus inline `rules`). It rejects unknown keys with an error, for example `error: Unknown key "env" in [lint]`. There is no `env` key.
-- With the `[lint]` section in step 2 below plus two `bun/*` rules, `bun lint --doctor` reported `Using bunfig.toml ([lint])` and `175 rules run natively`. That is the 148 rules plus 25 type-aware rules that `.oxlintrc.json` gives, plus the two `bun/*` rules. Without them, expect 173.
+- While `oxlint` is still a dependency, Bun applies oxlint's defaults under `[lint]`. Once `oxlint` is removed, it applies Bun's own defaults instead. With the step 2 `[lint]` section and oxlint removed, `bun lint --doctor` prints `Using bunfig.toml ([lint], on top of Bun's defaults)` and `214 rules are on`. The executor's first run confirmed this.
 - `"bun/*"` can only be set to `"off"`. Each `bun/*` rule must be named to turn it on. Every `bun/*` rule is off by default.
 - `bun lint`, `bun fmt`, and `bun check` run the package.json script of the same name when one exists (`lint`, `fmt`, `check`). Pass `--no-script` to run the built-in tool when you call it by hand. The migration guide puts `bun lint ...` inside the `lint` script itself.
 - With all 27 option-free `bun/*` rules on, Bun reports 79 findings. They are listed in step 3.
@@ -144,7 +144,7 @@ Repo conventions that bind this work:
 3. Replace `"typescript": "next"` with the version `bun check` embeds: `bun add -d typescript@$(bun -p process.versions.typescript)` (7.0.2 when this plan was written). This keeps the editor's TypeScript equal to the checker's.
 4. `bun remove @typescript/native-preview`.
 
-**Verify**: `bun run typecheck` → exit 0, and both runs print `No type errors`. `bun test` → all pass. `bun run build` → exit 0. `rg -n "tsgo" package.json` → no matches.
+**Verify**: `bun run typecheck` → exit 0, and both runs print `No type errors`. `bun test` → all pass. `bun run build` → exit 0. `rg -n "\btsgo\b|native-preview" package.json` → no matches (`oxlint-tsgolint` leaves in step 2).
 
 ### Step 2: Move the lint config into `bunfig.toml` and lint with `bun lint`
 
@@ -179,9 +179,42 @@ perf = "warn"
 2. Delete `.oxlintrc.json`.
 3. Set the scripts: `"lint": "bun lint --max-warnings 0"` and `"lint:fix": "bun lint --fix"`. `bun lint` given no paths lints the project, as `oxlint .` did. If `bun run lint` runs the script recursively or prints its own usage, use `bun lint --no-script --max-warnings 0` instead.
 4. `bun remove oxlint oxlint-tsgolint`.
-5. Run `bun run lint`. Before this step, `bun lint --type-aware` reported two findings, both `typescript(no-unsafe-type-assertion)` at `test/live-number.test.ts:254` and `:259`. Both lines already carry an `oxlint-disable-next-line typescript/no-unsafe-type-assertion -- ...` comment that oxlint honored. If these two findings still appear, rewrite those two assignments without an `as` assertion (for example with `spyOn(window, "setTimeout").mockImplementation(...)` from `bun:test`), and remove each `oxlint-disable-next-line` comment together with the cast it describes. Any other finding is a STOP condition.
+5. Once oxlint is uninstalled, Bun applies its own default rules (ESLint recommended, typescript-eslint recommended and type-aware, `bun:test`, and others) on top of `[lint]`. Keep them: they are Bun's official rule set, which the owner asked for. The doctor then prints `Using bunfig.toml ([lint], on top of Bun's defaults)` and `214 rules are on`. Bun reported these findings, shown as one representative site per rule (a line with `times="N"` stands for N sites):
 
-**Verify**: `bun lint --doctor --no-script` → prints `Using bunfig.toml ([lint])` and at least `173 rules run natively`, and lists neither `oxlint` nor `oxlint-tsgolint` under "Still needed". `bun run lint` → exit 0. `bun test` → all pass.
+| Rule | Representative site | Sites |
+|---|---|---|
+| `@typescript-eslint/require-await` | `packages/sync/tests/background-sync.test.ts:391` and others, all under `test/**` or `packages/*/tests/**` | about 77 |
+| `@typescript-eslint/unbound-method` | `test/content/page-lifecycle.test.ts:173` | 16 |
+| `@typescript-eslint/no-unsafe-assignment` | `packages/storage/tests/whitelist-store.test.ts:804` (7), `packages/storage/whitelist-store.ts:73` (1) | 8 |
+| `@typescript-eslint/no-unsafe-argument` | `test/content/spam-classifier.test.ts:151` (3), `wxt.config.ts:24` (2) | 5 |
+| `bun:test/valid-expect` | `packages/storage/tests/blocked-store.test.ts:1214` | 7 |
+| `@typescript-eslint/no-misused-promises` | `entrypoints/options/panes/cloud.ts:192` | 4 |
+| `@typescript-eslint/only-throw-error` | `packages/sync/cloud-session.ts:150` | 1 |
+| `@typescript-eslint/no-meaningless-void-operator` | `tools/design/fixtures.ts:83` | 1 |
+| unused `oxlint-disable` directive | `tools/design/fixtures.ts:31` | 1 |
+
+The two `typescript(no-unsafe-type-assertion)` findings at `test/live-number.test.ts:254` and `:259` that an earlier probe showed do not appear under Bun's defaults. Do nothing for them.
+
+6. In test code, four of these rules fire on idioms the tests need: `bun:test` asymmetric matchers (`expect.any`, `expect.arrayContaining`) are typed `any`, mock adapters are `async` without `await` to match an async interface, and tests save `window` methods to restore them. Append this override after `[lint.rules]`:
+
+```toml
+[[lint.overrides]]
+files = ["test/**", "packages/*/tests/**"]
+rules = { "@typescript-eslint/require-await" = "off", "@typescript-eslint/no-unsafe-assignment" = "off", "@typescript-eslint/no-unsafe-argument" = "off", "@typescript-eslint/unbound-method" = "off" }
+```
+
+7. Fix the rest. Find every site with `bun lint --no-script` (each rule's sites, not only the representative one):
+   - `bun:test/valid-expect`: each `expect(promise).rejects…` or `.resolves…` that is not awaited is an assertion that never runs. Add `await`. If an assertion then fails, the test was hiding a bug: STOP and report the test name and failure.
+   - `no-misused-promises` in `entrypoints/options/panes/cloud.ts`: an `async` function passed to `addEventListener`. Keep the body in a named `async` function and pass `() => { void handler(); }`, the pattern `mount()` uses in `entrypoints/content/auto-block.ts`.
+   - `only-throw-error` at `packages/sync/cloud-session.ts:150`: `autoSuperseded` is thrown but is not an `Error`. Make it an `Error` instance (for example `new Error("superseded")` or a small `class AutoSupersededError extends Error`). Keep every identity check (`=== autoSuperseded`) or `instanceof` check working, and run `packages/sync/tests/cloud-session.test.ts`.
+   - `no-unsafe-assignment` at `packages/storage/whitelist-store.ts:73`: type the `get` callback parameter, as `packages/storage/chrome-storage.ts:27` does, so `result[WHITELIST_KEY]` is not `any`. Keep the `result === undefined` branch and the `Array.isArray` fallback.
+   - `no-unsafe-argument` at `wxt.config.ts:24`: the `stylex(...)` plugin value is `any`. If `@stylexjs/unplugin` ships types for a Vite plugin export, import that export so the value is typed. Otherwise add `wxt.config.ts` to a `[[lint.overrides]]` that turns `@typescript-eslint/no-unsafe-argument` off, and say so in your report.
+   - `no-meaningless-void-operator` at `tools/design/fixtures.ts:83`: `void extensionId;` exists so Playwright starts the `extensionId` fixture. Delete the statement if `no-unused-vars` stays quiet without it; Playwright only needs the name in the destructuring pattern. If `no-unused-vars` then fires, STOP and report.
+   - Unused directive at `tools/design/fixtures.ts:31`: `// oxlint-disable-next-line no-empty-pattern` suppresses nothing under Bun. It is a dead suppression, so delete that one line. Keep `({}, use)`: Playwright requires the destructuring pattern. If the doc-lock hook refuses the deletion, STOP and report.
+
+**Verify**: `bun lint --doctor --no-script` → prints `Using bunfig.toml ([lint], on top of Bun's defaults)` and at least `214 rules are on`, and lists neither `oxlint` nor `oxlint-tsgolint` as needed. `bun run lint` → exit 0. `bun test` → all pass, coverage threshold met.
+
+Run every `bun lint` command from a checkout that is not inside another checkout. `bun lint` walks up the folders to find a config. A worktree under `/Users/martinfan/devv/xblocker/.claude/` picks up the main checkout's `.oxlintrc.json` while that file exists, and lints 0 files.
 
 ### Step 3: Turn on Bun's own rules and fix what they report
 
@@ -258,7 +291,7 @@ rules = { "bun/no-env-at-module-scope" = "off" }
    - `bun/prefer-url-for-sibling-files`, `tools/design/fixtures.ts:9`. Build the path from `new URL("...", import.meta.url)` as the message says.
    - `bun/no-cwd-dependent-path` at `scripts/pack-crx.ts:23` and `bun/no-env-at-module-scope` at `scripts/pack-crx.ts:24`. Move `OUT_DIR` and `KEY_PATH` into the function that uses them. Resolve `.output` and the default `.keys/crx.pem` from the repository root (`resolve(import.meta.dirname, "..", ...)`). Keep reading `process.env.XBLOCKER_CRX_KEY` as given, relative to the working directory, as today.
 
-**Verify**: `bun run lint` → exit 0. `bun lint --doctor --no-script` → at least 199 rules run natively (173 plus the 26 `bun/*` rules that are on). `bun test` → all pass, coverage threshold met. `bun run build` → exit 0.
+**Verify**: `bun run lint` → exit 0. `bun lint --doctor --no-script` → at least 240 rules are on (214 plus the 26 `bun/*` rules that are on). `bun test` → all pass, coverage threshold met. `bun run build` → exit 0.
 
 ### Step 4: Format with `bun fmt`
 
@@ -292,7 +325,7 @@ ignorePatterns = [".output/", ".wxt/", "coverage/", "node_modules/"]
 ## Done criteria
 
 - [ ] `bun run check` exits 0
-- [ ] `bun lint --doctor --no-script` names `bunfig.toml ([lint])` and reports at least 199 native rules
+- [ ] `bun lint --doctor --no-script` names `bunfig.toml ([lint], on top of Bun's defaults)` and reports at least 240 rules on
 - [ ] `bun fmt --doctor --no-script` names `bunfig.toml`
 - [ ] `package.json` has no `oxlint`, `oxlint-tsgolint`, `oxfmt`, or `@typescript/native-preview`, and `typescript` equals `bun -p process.versions.typescript`
 - [ ] `.oxlintrc.json` and `.oxfmtrc.json` are deleted
@@ -307,8 +340,8 @@ Stop and report back if:
 - `bun --version` is below 1.4.5, or `bun check`, `bun lint`, or `bun fmt` is missing.
 - After step 1, `bun check` reports an error other than the one at `blocked-store.ts:126`, or that fix does not clear it without an `as` assertion.
 - Installing `typescript@7.x` breaks `bun run build` or `wxt prepare`. Report the error and leave `typescript` at its old version.
-- `bun lint --doctor` reports fewer native rules than the numbers in steps 2 and 3, or does not name `bunfig.toml`.
-- After step 2, `bun run lint` reports a finding other than the two at `test/live-number.test.ts:254` and `:259`.
+- `bun lint --doctor` reports fewer rules on than the numbers in steps 2 and 3, or does not name `bunfig.toml`.
+- After step 2's override, `bun run lint` reports a rule not in step 2's table, or a fix in step 2 item 7 hits its own STOP line.
 - After the step 3 overrides, a finding remains that is not in the step 3 list, or a fix needs a comment change.
 - `bun run format` changes any file other than `bunfig.toml`.
 - A step's verification fails twice after a reasonable fix attempt.
