@@ -11,7 +11,7 @@ The owner selected all ten audit findings for planning. Plan 011 was added by th
 | Plan | Title | Priority | Effort | Depends on | Status |
 |------|-------|----------|--------|------------|--------|
 | [001](001-gate-bot-sentry-observer.md) | The Bot Sentry does no work while auto-block is off | P1 | S | — | DONE (branch `advisor/001-gate-bot-sentry-observer`, commit `97a1b74`, not merged) |
-| [012](012-bun-native-toolchain.md) | Type-check, lint, and format with Bun's built-in tools | P0 | M | — (run first) | TODO |
+| [012](012-bun-native-toolchain.md) | Type-check, lint, and format with Bun's built-in tools | P0 | M | — (run first) | DONE (branch `advisor/012-bun-native-toolchain`, commit `11dea31`, not merged; `bun run design` unverified, no Playwright browser) |
 | [002](002-index-cloud-merge.md) | A cloud pull merges in linear time and writes only on change | P1 | S | — | TODO |
 | [003](003-read-only-outbox-keys.md) | Reading the sync outbox loads only the outbox keys | P1 | M | — | TODO |
 | [004](004-quiet-background-worker.md) | The background worker wakes and syncs only when there is work | P1 | S | — | TODO |
