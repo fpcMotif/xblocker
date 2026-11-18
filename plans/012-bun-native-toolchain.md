@@ -141,7 +141,7 @@ Repo conventions that bind this work:
 
 1. In `packages/storage/blocked-store.ts:126`, change the callback parameter from `result?: { [storageKey: string]: T | undefined }` to `result: { [storageKey: string]: T | undefined } | undefined`. Keep the body, including the `result === undefined` rejection, unchanged.
 2. Set `"typecheck": "bun check --no-script && bun check --no-script -p convex"`.
-3. Replace `"typescript": "next"` with the version `bun check` embeds: `bun add -d typescript@$(bun -p process.versions.typescript)` (7.0.2 when this plan was written). This keeps the editor's TypeScript equal to the checker's.
+3. The owner wants the newest TypeScript nightly. Keep the spec `"typescript": "next"` in `package.json`, and refresh the lockfile with `bun update typescript`, so `next` resolves to the current nightly (`7.1.0-dev.20261117.1` on 2026-11-18). The old lockfile had pinned `next` at 6.0.3. `bun check` keeps using the TypeScript bundled with Bun (7.0.2), so the editor may run a newer TypeScript than the checker. The owner accepted this.
 4. `bun remove @typescript/native-preview`.
 
 **Verify**: `bun run typecheck` → exit 0, and both runs print `No type errors`. `bun test` → all pass. `bun run build` → exit 0. `rg -n "\btsgo\b|native-preview" package.json` → no matches (`oxlint-tsgolint` leaves in step 2).
@@ -327,7 +327,7 @@ ignorePatterns = [".output/", ".wxt/", "coverage/", "node_modules/"]
 - [ ] `bun run check` exits 0
 - [ ] `bun lint --doctor --no-script` names `bunfig.toml ([lint], on top of Bun's defaults)` and reports at least 240 rules on
 - [ ] `bun fmt --doctor --no-script` names `bunfig.toml`
-- [ ] `package.json` has no `oxlint`, `oxlint-tsgolint`, `oxfmt`, or `@typescript/native-preview`, and `typescript` equals `bun -p process.versions.typescript`
+- [ ] `package.json` has no `oxlint`, `oxlint-tsgolint`, `oxfmt`, or `@typescript/native-preview`, and `typescript` is the spec `"next"`, with `bun.lock` resolving it to a `7.1.0-dev` build or newer
 - [ ] `.oxlintrc.json` and `.oxfmtrc.json` are deleted
 - [ ] No new `eslint-disable`, `oxlint-disable`, `@ts-expect-error`, or `as` assertion: `git diff 1281fbf..HEAD | rg "^\+.*(eslint-disable|oxlint-disable|ts-expect-error| as [A-Z(])"` → no matches
 - [ ] Your report lists every stale tsgo, oxlint, or oxfmt mention left in `README.md`, `SPEC.md`, `docs/**`, and `.github/workflows/check.yml`
@@ -348,7 +348,7 @@ Stop and report back if:
 
 ## Maintenance notes
 
-- `bun check` and `bun lint --type-aware` both use the TypeScript bundled with Bun. Upgrading Bun upgrades the checker. After a Bun upgrade, run `bun add -d typescript@$(bun -p process.versions.typescript)` so the editor matches.
+- `bun check` and `bun lint --type-aware` both use the TypeScript bundled with Bun. Upgrading Bun upgrades the checker. The `typescript` package tracks the `next` nightly for the editor. Run `bun update typescript` to move to a newer nightly.
 - `bun check`, `bun lint`, and `bun fmt` with no flag run the package.json script of the same name when it exists. `check` is the aggregate gate here, so a bare `bun check` runs the whole gate, not just the type checker. Use `bun run typecheck` for types alone.
 - CI (`.github/workflows/check.yml`) installs Bun `canary`. The canary ships these commands. Pin Bun 1.4.5 or later once the lockfile allows it.
 - `bun/no-restricted-text` can enforce banned words later, for example product names, once the owner has a list.
