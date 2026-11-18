@@ -8,6 +8,7 @@
 > maintain the index.
 >
 > **Drift check (run first)**: `git diff --stat f47be65..HEAD -- convex/whitelist.ts packages/sync/lib/convex-sync.ts`
+> Plans 001 and 012 merged after this plan was written (merge `00eecf8`). Their changes are expected drift, not a STOP: reformatting, `: {}` spread branches changed to `: undefined`, typed `chrome.storage` callbacks, and excerpts moved by a few lines. Judge each excerpt by its code, not its line number. GitHub issue #62 lists the current lines.
 > This plan was written against commit `f47be65`, which committed the working-tree
 > edits on branch `feat/options-page-polish`. Plan 010 may have changed the
 > two push functions in `convex-sync.ts`; that is expected. Any mismatch in

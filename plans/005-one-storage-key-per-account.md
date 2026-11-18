@@ -8,6 +8,7 @@
 > maintain the index.
 >
 > **Drift check (run first)**: `git diff --stat f47be65..HEAD -- packages/storage/blocked-store.ts packages/storage/chrome-storage.ts entrypoints/popup/main.ts entrypoints/options/panes/blocked-log.ts wxt.config.ts`
+> Plans 001 and 012 merged after this plan was written (merge `00eecf8`). Their changes are expected drift, not a STOP: reformatting, `: {}` spread branches changed to `: undefined`, typed `chrome.storage` callbacks, and excerpts moved by a few lines. Judge each excerpt by its code, not its line number. GitHub issue #58 lists the current lines.
 > This plan was written against commit `f47be65`, which committed the working-tree
 > edits on branch `feat/options-page-polish`. Plans 002 and 003 edit
 > `blocked-store.ts` before this one. The differences they introduce are
