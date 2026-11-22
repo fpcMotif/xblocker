@@ -451,6 +451,36 @@ describe("cloud-sync port: pending / markSynced", () => {
     await failedRead.catch(() => undefined);
   });
 
+  test("WL-30c pendingWhitelistOutbox() with getKeys never requests the whitelist key", async () => {
+    storageFake.data["whitelist"] = ["alice", "bob"];
+    storageFake.data["whitelistOutbox:w2"] = {
+      handle: "bob",
+      status: "active",
+      at: 200,
+      actionId: "w2",
+    };
+    storageFake.data["whitelistOutbox:w1"] = {
+      handle: "alice",
+      status: "active",
+      at: 100,
+      actionId: "w1",
+    };
+
+    Object.defineProperty(chrome.storage.local, "getKeys", {
+      configurable: true,
+      value: (callback: (keys: string[]) => void) => {
+        callback(Object.keys(storageFake.data));
+      },
+    });
+    try {
+      const pending = await pendingWhitelistOutbox();
+      expect(pending.map((item) => item.actionId)).toEqual(["w1", "w2"]);
+      expect(storageFake.getCalls).toEqual([["whitelistOutbox:w2", "whitelistOutbox:w1"]]);
+    } finally {
+      Reflect.deleteProperty(chrome.storage.local, "getKeys");
+    }
+  });
+
   test("WL-30b a queued change gets a non-crypto action id when crypto.randomUUID is unavailable", async () => {
     const originalCrypto = globalThis.crypto;
     // Force genId down its non-crypto fallback branch.

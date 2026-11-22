@@ -13,7 +13,7 @@ The owner selected all ten audit findings for planning. Plan 011 was added by th
 | [001](001-gate-bot-sentry-observer.md) | The Bot Sentry does no work while auto-block is off | P1 | S | — | DONE (branch `advisor/001-gate-bot-sentry-observer`, commit `97a1b74`, not merged) |
 | [012](012-bun-native-toolchain.md) | Type-check, lint, and format with Bun's built-in tools | P0 | M | — (run first) | DONE (branch `advisor/012-bun-native-toolchain`, commit `11dea31`, not merged; `bun run design` unverified, no Playwright browser) |
 | [002](002-index-cloud-merge.md) | A cloud pull merges in linear time and writes only on change ([#55](https://github.com/fpcMotif/xblocker/issues/55)) | P1 | S | — | DONE |
-| [003](003-read-only-outbox-keys.md) | Reading the sync outbox loads only the outbox keys ([#56](https://github.com/fpcMotif/xblocker/issues/56)) | P1 | M | — | TODO |
+| [003](003-read-only-outbox-keys.md) | Reading the sync outbox loads only the outbox keys ([#56](https://github.com/fpcMotif/xblocker/issues/56)) | P1 | M | — | DONE |
 | [004](004-quiet-background-worker.md) | The background worker wakes and syncs only when there is work ([#57](https://github.com/fpcMotif/xblocker/issues/57)) | P1 | S | — | TODO |
 | [005](005-one-storage-key-per-account.md) | Each blocked account has its own storage key ([#58](https://github.com/fpcMotif/xblocker/issues/58)) | P1 | L | 002, 003 | TODO |
 | [006](006-virtualize-whitelist-table.md) | The whitelist table renders only the rows on screen ([#59](https://github.com/fpcMotif/xblocker/issues/59)) | P2 | M | — | TODO |

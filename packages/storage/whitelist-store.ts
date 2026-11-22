@@ -23,7 +23,7 @@
 // Each JS context gets its own store (and mutation chain) from createWhitelistStore;
 // the module-level functions below are the default instance's.
 
-import { storageGetAll, storageRemove, storageSet, WHITELIST_KEY } from "./chrome-storage";
+import { storageGetByPrefix, storageRemove, storageSet, WHITELIST_KEY } from "./chrome-storage";
 import {
   reconcileWhitelist,
   type RemoteWhitelistEntry,
@@ -96,7 +96,7 @@ type OutboxRead = { ok: boolean; outbox: WhitelistOutboxItem[]; legacy: Whitelis
 async function readOutbox(): Promise<OutboxRead> {
   let all: Record<string, unknown>;
   try {
-    all = await storageGetAll();
+    all = await storageGetByPrefix(OUTBOX_ITEM_PREFIX, [LEGACY_OUTBOX_KEY]);
   } catch {
     return { ok: false, outbox: [], legacy: [] };
   }

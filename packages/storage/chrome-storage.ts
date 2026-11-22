@@ -68,3 +68,44 @@ export function storageGetAll(): Promise<Record<string, unknown>> {
     });
   });
 }
+
+export function storageGetByPrefix(
+  prefix: string,
+  exactKeys: string[] = [],
+): Promise<Record<string, unknown>> {
+  const exact = new Set(exactKeys);
+  const matches = (key: string): boolean => key.startsWith(prefix) || exact.has(key);
+
+  if (typeof chrome.storage.local.getKeys === "function") {
+    return new Promise((resolve, reject) => {
+      chrome.storage.local.getKeys((keys: string[] | undefined) => {
+        if (keys === undefined || chrome.runtime.lastError) {
+          reject(new Error("chrome.storage.local read failed"));
+          return;
+        }
+        const matchingKeys = keys.filter(matches);
+        if (matchingKeys.length === 0) {
+          resolve({});
+          return;
+        }
+        chrome.storage.local.get(matchingKeys, (result: Record<string, unknown> | undefined) => {
+          if (result === undefined || chrome.runtime.lastError) {
+            reject(new Error("chrome.storage.local read failed"));
+            return;
+          }
+          resolve(result);
+        });
+      });
+    });
+  }
+
+  return storageGetAll().then((all) => {
+    const filtered: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(all)) {
+      if (matches(key)) {
+        filtered[key] = value;
+      }
+    }
+    return filtered;
+  });
+}

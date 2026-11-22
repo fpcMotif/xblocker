@@ -27,7 +27,7 @@ import {
   type RecordInput,
   type RemoteAccountSnapshot,
 } from "./blocked-merge";
-import { storageGetAll, storageRemove, storageSet } from "./chrome-storage";
+import { storageGetByPrefix, storageRemove, storageSet } from "./chrome-storage";
 
 const ACCOUNTS_KEY = "blockedAccounts";
 const LEGACY_OUTBOX_KEY = "blockedOutbox";
@@ -264,7 +264,7 @@ export function createBlockedStore(): BlockedStore {
     },
 
     async pending() {
-      return readOutbox(await storageGetAll()).items;
+      return readOutbox(await storageGetByPrefix(OUTBOX_ITEM_PREFIX, [LEGACY_OUTBOX_KEY])).items;
     },
 
     markSynced(actionIds) {
@@ -273,7 +273,9 @@ export function createBlockedStore(): BlockedStore {
         await storageRemove(actionIds.map(outboxItemKey));
         // Only the legacy array still needs a read-modify-write. Nothing appends to it
         // any more, so a stale copy can only resurrect an item (a harmless re-push).
-        const { legacy } = readOutbox(await storageGetAll());
+        const { legacy } = readOutbox(
+          await storageGetByPrefix(OUTBOX_ITEM_PREFIX, [LEGACY_OUTBOX_KEY]),
+        );
         const done = new Set(actionIds);
         if (legacy.some((item) => done.has(item.action.actionId))) {
           await storageSet({

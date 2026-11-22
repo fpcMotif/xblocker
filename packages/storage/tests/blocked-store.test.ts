@@ -617,6 +617,44 @@ describe("BlockedStore (through chrome.storage.local)", () => {
     expect(after[0]!.action.actionId).toBe(pending[1]!.action.actionId);
   });
 
+  test("BS-17b pending() with getKeys reads outbox keys in action.at order without reading blockedAccounts", async () => {
+    const store = createBlockedStore();
+    storageFake.data["blockedAccounts"] = {
+      "1": mkAccount({ key: "1", handle: "a", blockCount: 1, muteCount: 0, status: "active" }),
+      "2": mkAccount({ key: "2", handle: "b", blockCount: 1, muteCount: 0, status: "active" }),
+      "3": mkAccount({ key: "3", handle: "c", blockCount: 1, muteCount: 0, status: "active" }),
+    };
+    storageFake.data["blockedOutbox:late"] = {
+      accountKey: "2",
+      handle: "b",
+      idUnknown: false,
+      action: { actionId: "late", kind: "block", at: 200, source: "reply-bar" },
+    };
+    storageFake.data["blockedOutbox:early"] = {
+      accountKey: "1",
+      handle: "a",
+      idUnknown: false,
+      action: { actionId: "early", kind: "block", at: 100, source: "reply-bar" },
+    };
+
+    Object.defineProperty(chrome.storage.local, "getKeys", {
+      configurable: true,
+      value: (callback: (keys: string[]) => void) => {
+        callback(Object.keys(storageFake.data));
+      },
+    });
+    try {
+      const before = storageFake.getCalls.length;
+      const pending = await store.pending();
+      expect(pending.map((item) => item.action.actionId)).toEqual(["early", "late"]);
+      expect(storageFake.getCalls.slice(before)).toEqual([
+        ["blockedOutbox:late", "blockedOutbox:early"],
+      ]);
+    } finally {
+      Reflect.deleteProperty(chrome.storage.local, "getKeys");
+    }
+  });
+
   test("BS-18 mergeRemote unions cloud accounts that are not present locally", async () => {
     const store = createBlockedStore();
     await store.record({ handle: "local", kind: "block", source: "reply-bar", xUserId: "1" });
