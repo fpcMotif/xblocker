@@ -25,12 +25,23 @@ export function startBackgroundSync(): void {
   });
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== "local" || !Object.keys(changes).some(isSyncedOutboxKey)) return;
+    if (
+      areaName !== "local" ||
+      !Object.entries(changes).some(
+        ([key, change]) => isSyncedOutboxKey(key) && change.newValue !== undefined,
+      )
+    ) {
+      return;
+    }
     scheduler.onOutboxChanged();
   });
 
   // chrome.alarms survives service-worker teardown, unlike a plain timer.
-  void chrome.alarms?.create(PERIODIC_SYNC_ALARM, { periodInMinutes: PERIODIC_SYNC_MINUTES });
+  chrome.alarms?.get(PERIODIC_SYNC_ALARM, (alarm) => {
+    if (!alarm || alarm.periodInMinutes !== PERIODIC_SYNC_MINUTES) {
+      void chrome.alarms?.create(PERIODIC_SYNC_ALARM, { periodInMinutes: PERIODIC_SYNC_MINUTES });
+    }
+  });
   chrome.alarms?.onAlarm.addListener((alarm) => {
     scheduler.onAlarm(alarm.name);
   });

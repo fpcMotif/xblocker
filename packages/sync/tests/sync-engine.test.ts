@@ -130,6 +130,13 @@ describe("shouldAutoSync", () => {
     expect(shouldAutoSync(true, 0, { lastSyncAt: 1000 }, 1000 + SYNC_STALE_MS)).toBe(false);
     expect(shouldAutoSync(true, 0, { lastSyncAt: 1000 }, 1001 + SYNC_STALE_MS)).toBe(true);
   });
+
+  test("SE-03b honors a custom staleness window while keeping pending work immediate", () => {
+    const sixHours = 6 * 60 * 60 * 1000;
+    expect(shouldAutoSync(true, 0, { lastSyncAt: 0 }, SYNC_STALE_MS + 1)).toBe(true);
+    expect(shouldAutoSync(true, 0, { lastSyncAt: 0 }, SYNC_STALE_MS + 1, sixHours)).toBe(false);
+    expect(shouldAutoSync(true, 1, { lastSyncAt: 0 }, 1, sixHours)).toBe(true);
+  });
 });
 
 describe("getSyncMeta", () => {

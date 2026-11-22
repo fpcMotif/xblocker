@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import {
+  BACKGROUND_SYNC_STALE_MS,
   createBackgroundSyncScheduler,
   readCloudBackupEnabled,
   runBackgroundCloudSync,
@@ -11,6 +12,7 @@ import {
   PERIODIC_SYNC_MINUTES,
   SYNC_DUE_KEY,
 } from "../background-sync.ts";
+import { SYNC_META_KEY, SYNC_STALE_MS, WHITELIST_SYNC_META_KEY } from "../sync-engine.ts";
 import { createCloudSyncSession } from "../cloud-session.ts";
 import { OUTBOX_STORAGE_KEY } from "../../storage/blocked-store.ts";
 import { WHITELIST_OUTBOX_STORAGE_KEY } from "../../storage/whitelist-store.ts";
@@ -39,6 +41,7 @@ function makeDeps(enabled = true) {
 }
 
 async function settleTimersAndMicrotasks(): Promise<void> {
+  await settleMicrotasks();
   await new Promise((resolve) => setTimeout(resolve, 0));
   await settleMicrotasks();
 }
@@ -53,10 +56,10 @@ describe("background sync scheduler", () => {
     scheduler.onOutboxChanged();
     await settleTimersAndMicrotasks();
 
-    expect(log).toEqual(["isEnabled", "sync"]);
+    expect(log.filter((entry) => entry === "sync")).toHaveLength(1);
   });
 
-  test("BG-02 the default debounce leaves room for a whole bulk run to queue up", () => {
+  test("BG-02 the default debounce leaves room for a whole bulk run to queue up", async () => {
     const timers = installManualTimers();
     try {
       const scheduler = createBackgroundSyncScheduler({
@@ -64,6 +67,7 @@ describe("background sync scheduler", () => {
         sync: async () => {},
       });
       scheduler.onOutboxChanged();
+      await settleMicrotasks();
       expect(timers.pendingDelays()).toEqual([OUTBOX_SYNC_DEBOUNCE_MS]);
       scheduler.cancel();
     } finally {
@@ -84,14 +88,37 @@ describe("background sync scheduler", () => {
     expect(log).toEqual(["isEnabled", "sync"]);
   });
 
-  test("BG-04 does not sync while cloud backup is off", async () => {
+  test("BG-04 does not sync or write due-at while cloud backup is off", async () => {
     const { log, deps } = makeDeps(false);
-    const scheduler = createBackgroundSyncScheduler(deps);
+    const scheduler = createBackgroundSyncScheduler({ ...deps, now: () => 1_000 });
 
     scheduler.onOutboxChanged();
     await settleTimersAndMicrotasks();
 
     expect(log).toEqual(["isEnabled"]);
+    expect(SYNC_DUE_KEY in storageFake.data).toBe(false);
+  });
+
+  test("BG-04b clears a stale due-at on startup when cloud backup is off", async () => {
+    storageFake.data[SYNC_DUE_KEY] = 1_000;
+    const { log, deps } = makeDeps(false);
+    createBackgroundSyncScheduler({ ...deps, now: () => 5_000 });
+
+    await settleTimersAndMicrotasks();
+
+    expect(log).toEqual(["isEnabled"]);
+    expect(SYNC_DUE_KEY in storageFake.data).toBe(false);
+  });
+
+  test("BG-04c periodic alarm skips clearing due-at when none was stored and backup is off", async () => {
+    const { log, deps } = makeDeps(false);
+    const scheduler = createBackgroundSyncScheduler(deps);
+
+    scheduler.onAlarm(PERIODIC_SYNC_ALARM);
+    await settleMicrotasks();
+
+    expect(log).toEqual(["isEnabled"]);
+    expect(SYNC_DUE_KEY in storageFake.data).toBe(false);
   });
 
   test("BG-05 a failing sync is swallowed (the outbox retries later)", async () => {
@@ -119,7 +146,7 @@ describe("background sync scheduler", () => {
     scheduler.cancel(); // idempotent
     await settleTimersAndMicrotasks();
 
-    expect(log).toEqual([]);
+    expect(log.filter((entry) => entry === "sync")).toEqual([]);
   });
 
   test("BG-07 readCloudBackupEnabled reflects the stored opt-in flag", async () => {
@@ -135,10 +162,11 @@ describe("background sync scheduler", () => {
     const scheduler = createBackgroundSyncScheduler({ ...deps, now: () => 1_000 });
 
     scheduler.onOutboxChanged();
+    await settleMicrotasks();
     expect(storageFake.data[SYNC_DUE_KEY]).toBe(1_000);
 
     await settleTimersAndMicrotasks();
-    expect(log).toEqual(["isEnabled", "sync"]);
+    expect(log.filter((entry) => entry === "sync")).toEqual(["sync"]);
     // Removed outright: a set-to-undefined would leave the stale deadline in real
     // chrome (set drops undefined values) and every later wake would re-sync.
     expect(SYNC_DUE_KEY in storageFake.data).toBe(false);
@@ -227,6 +255,7 @@ describe("background sync scheduler", () => {
       await settleMicrotasks();
 
       scheduler.onOutboxChanged();
+      await settleMicrotasks();
       timers.flush();
       await settleMicrotasks();
       expect(syncs).toBe(1);
@@ -277,6 +306,10 @@ describe("background entrypoint wiring", () => {
       removeListener: () => {},
     };
     chromeAny["alarms"] = {
+      get: (
+        _name: string,
+        callback: (alarm?: { name: string; periodInMinutes?: number }) => void,
+      ) => callback(undefined),
       create: (name: string, info: { periodInMinutes?: number }) => created.push({ name, ...info }),
       onAlarm: { addListener: (fn: AlarmListener) => alarmListeners.push(fn) },
     };
@@ -293,28 +326,76 @@ describe("background entrypoint wiring", () => {
       expect(alarmListeners).toHaveLength(1);
 
       // Unrelated changes and areas never schedule work; an outbox change does.
-      // (cloudBackup stays off, so the scheduled sync resolves to a no-op.)
+      const seededMeta = { lastSyncAt: Date.now() };
+      storageFake.data["cloudBackup"] = true;
+      storageFake.data[SYNC_META_KEY] = seededMeta;
+      storageFake.data[WHITELIST_SYNC_META_KEY] = seededMeta;
       const timers = installManualTimers();
       try {
-        changeListeners[0]!({ whitelist: {} }, "local");
-        changeListeners[0]!({ [OUTBOX_STORAGE_KEY]: {} }, "sync");
+        changeListeners[0]!({ whitelist: { newValue: ["a"] } }, "local");
+        changeListeners[0]!({ [OUTBOX_STORAGE_KEY]: { newValue: [] } }, "sync");
+        changeListeners[0]!({ [OUTBOX_STORAGE_KEY]: { oldValue: [] } }, "local");
+        await settleMicrotasks();
         expect(timers.pendingDelays()).toEqual([]);
-        changeListeners[0]!({ [OUTBOX_STORAGE_KEY]: {} }, "local");
+        changeListeners[0]!({ [OUTBOX_STORAGE_KEY]: { newValue: [] } }, "local");
+        await settleMicrotasks();
         expect(timers.pendingDelays()).toEqual([OUTBOX_SYNC_DEBOUNCE_MS]);
         timers.flush();
+        await settleMicrotasks();
         expect(timers.pendingDelays()).toEqual([]);
         // The whitelist's outbox arms the same shared debounce.
-        changeListeners[0]!({ [WHITELIST_OUTBOX_STORAGE_KEY]: {} }, "local");
+        changeListeners[0]!({ [WHITELIST_OUTBOX_STORAGE_KEY]: { newValue: [] } }, "local");
+        await settleMicrotasks();
         expect(timers.pendingDelays()).toEqual([OUTBOX_SYNC_DEBOUNCE_MS]);
         timers.flush();
+        await settleMicrotasks();
       } finally {
         timers.uninstall();
       }
       await settleMicrotasks();
 
       // The alarm handler routes through the same guard (backup off -> no-op).
+      storageFake.data["cloudBackup"] = false;
       alarmListeners[0]!({ name: PERIODIC_SYNC_ALARM });
       await settleMicrotasks();
+    } finally {
+      chromeStorage["onChanged"] = originalOnChanged;
+      chromeAny["alarms"] = originalAlarms;
+    }
+  });
+
+  test("BG-08b periodic alarm is created only when missing or configured with another period", async () => {
+    const created: Array<{ name: string; periodInMinutes?: number }> = [];
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- install runtime onChanged/alarms fakes the static chrome typings don't model.
+    const chromeAny = chrome as unknown as Record<string, unknown>;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same runtime-fake escape hatch for the storage namespace.
+    const chromeStorage = chrome.storage as unknown as Record<string, unknown>;
+    const originalOnChanged = chromeStorage["onChanged"];
+    const originalAlarms = chromeAny["alarms"];
+    let existingAlarm: { name: string; periodInMinutes?: number } | undefined = {
+      name: PERIODIC_SYNC_ALARM,
+      periodInMinutes: PERIODIC_SYNC_MINUTES,
+    };
+    chromeStorage["onChanged"] = { addListener: () => {}, removeListener: () => {} };
+    chromeAny["alarms"] = {
+      get: (
+        _name: string,
+        callback: (alarm?: { name: string; periodInMinutes?: number }) => void,
+      ) => callback(existingAlarm),
+      create: (name: string, info: { periodInMinutes?: number }) => created.push({ name, ...info }),
+      onAlarm: { addListener: () => {} },
+    };
+
+    try {
+      const background = await import("../../../entrypoints/background.ts");
+      background.startBackgroundSync();
+      expect(created).toEqual([]);
+
+      existingAlarm = { name: PERIODIC_SYNC_ALARM, periodInMinutes: 15 };
+      background.startBackgroundSync();
+      expect(created).toEqual([
+        { name: PERIODIC_SYNC_ALARM, periodInMinutes: PERIODIC_SYNC_MINUTES },
+      ]);
     } finally {
       chromeStorage["onChanged"] = originalOnChanged;
       chromeAny["alarms"] = originalAlarms;
@@ -336,6 +417,7 @@ describe("background entrypoint wiring", () => {
       removeListener: () => {},
     };
     chromeAny["alarms"] = {
+      get: (_name: string, callback: (alarm?: unknown) => void) => callback(undefined),
       create: () => {},
       onAlarm: { addListener: (fn: AlarmListener) => alarmListeners.push(fn) },
     };
@@ -355,7 +437,8 @@ describe("background entrypoint wiring", () => {
 
       const timers = installManualTimers();
       try {
-        changeListeners[0]!({ [OUTBOX_STORAGE_KEY]: {} }, "local");
+        changeListeners[0]!({ [OUTBOX_STORAGE_KEY]: { newValue: [] } }, "local");
+        await settleMicrotasks();
         timers.flush();
       } finally {
         timers.uninstall();
@@ -400,6 +483,23 @@ describe("background entrypoint wiring", () => {
     expect(adapterLoads).toBe(0);
   });
 
+  test("BG-18 runBackgroundCloudSync skips an empty outbox synced 20 minutes ago", async () => {
+    storageFake.data["cloudBackup"] = true;
+    const twentyMinutesAgo = Date.now() - (SYNC_STALE_MS + 5 * 60 * 1000);
+    storageFake.data[SYNC_META_KEY] = { lastSyncAt: twentyMinutesAgo };
+    storageFake.data[WHITELIST_SYNC_META_KEY] = { lastSyncAt: twentyMinutesAgo };
+    expect(BACKGROUND_SYNC_STALE_MS).toBe(6 * 60 * 60 * 1000);
+
+    let adapterLoads = 0;
+    const outcome = await runBackgroundCloudSync(async () => {
+      adapterLoads += 1;
+      throw new Error("should stay skipped within the 6-hour background window");
+    });
+
+    expect(outcome).toEqual({ status: "skipped" });
+    expect(adapterLoads).toBe(0);
+  });
+
   test("BG-16 an xb-open-options message opens the options page; other messages do not", async () => {
     const messageListeners: ((message: unknown) => void)[] = [];
     let openOptionsCalls = 0;
@@ -415,7 +515,11 @@ describe("background entrypoint wiring", () => {
     const originalOnMessage = chromeRuntime["onMessage"];
     // The worker also wires storage/alarms on boot; no-op them so main() doesn't throw.
     chromeStorage["onChanged"] = { addListener: () => {}, removeListener: () => {} };
-    chromeAny["alarms"] = { create: () => {}, onAlarm: { addListener: () => {} } };
+    chromeAny["alarms"] = {
+      get: (_name: string, callback: (alarm?: unknown) => void) => callback(undefined),
+      create: () => {},
+      onAlarm: { addListener: () => {} },
+    };
     chromeRuntime["onMessage"] = {
       addListener: (fn: (message: unknown) => void) => messageListeners.push(fn),
       removeListener: () => {},

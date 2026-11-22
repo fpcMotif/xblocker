@@ -168,10 +168,11 @@ export function shouldAutoSync(
   pendingCount: number,
   meta: SyncMeta,
   now: number,
+  staleMs: number = SYNC_STALE_MS,
 ): boolean {
   if (!enabled) return false;
   if (pendingCount > 0) return true;
-  return typeof meta.lastSyncAt !== "number" || now - meta.lastSyncAt > SYNC_STALE_MS;
+  return typeof meta.lastSyncAt !== "number" || now - meta.lastSyncAt > staleMs;
 }
 
 /** Push a collection's pending outbox changes, pull + merge its remote rows, stamp its
@@ -224,12 +225,13 @@ export async function runAutoCloudSync<Item, Remote>(
   now: () => number = Date.now,
   loadAdapter: () => Promise<CloudAdapter<Item, Remote>> = collection.loadAdapter,
   onWillSync?: () => void,
+  staleMs?: number,
 ): Promise<SyncOutcome | { status: "skipped" }> {
   const [pending, meta] = await Promise.all([
     collection.store.pending(),
     getSyncMeta(collection.metaKey),
   ]);
-  if (!shouldAutoSync(enabled, pending.length, meta, now())) {
+  if (!shouldAutoSync(enabled, pending.length, meta, now(), staleMs)) {
     return { status: "skipped" };
   }
   onWillSync?.();
@@ -275,6 +277,7 @@ export async function runAutoCloudSyncAll(
   now: () => number = Date.now,
   loadAdapter?: AnyAdapterLoader,
   onWillSync?: () => void,
+  staleMs?: number,
 ): Promise<SyncOutcome | { status: "skipped" }> {
   const nowValue = now();
   const due = await Promise.all(
@@ -283,7 +286,7 @@ export async function runAutoCloudSyncAll(
         collection.store.pending(),
         getSyncMeta(collection.metaKey),
       ]);
-      return shouldAutoSync(enabled, pending.length, meta, nowValue);
+      return shouldAutoSync(enabled, pending.length, meta, nowValue, staleMs);
     }),
   );
   if (!due.some(Boolean)) {

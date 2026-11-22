@@ -28,6 +28,7 @@ export function isSyncedOutboxKey(key: string): boolean {
 export const OUTBOX_SYNC_DEBOUNCE_MS = 10_000;
 export const PERIODIC_SYNC_ALARM = "xblocker-cloud-sync";
 export const PERIODIC_SYNC_MINUTES = 30;
+export const BACKGROUND_SYNC_STALE_MS = 6 * 60 * 60 * 1000;
 
 /** Persisted deadline for the debounced sync, so it survives MV3 service-worker
  *  eviction: the in-memory setTimeout dies with the worker, but this timestamp does
@@ -70,6 +71,7 @@ function writeSyncDueAt(at: number | undefined): Promise<void> {
 
 export function createBackgroundSyncScheduler(deps: BackgroundSyncDeps): BackgroundSyncScheduler {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let changeSeq = 0;
   const debounceMs = deps.debounceMs ?? OUTBOX_SYNC_DEBOUNCE_MS;
   const now = deps.now ?? Date.now;
   const readDueAt = deps.readDueAt ?? readSyncDueAt;
@@ -84,14 +86,18 @@ export function createBackgroundSyncScheduler(deps: BackgroundSyncDeps): Backgro
   }
 
   async function syncIfEnabled(): Promise<void> {
+    const startedSeq = changeSeq;
     try {
       // Captured before the push so the clear below can tell the debounce this sync
       // settles apart from one re-armed mid-flight: a re-arm means actions queued
       // after this sync read the outbox, and its due-at must survive to fire later.
       const settling = await readDueAt();
-      if (!(await deps.isEnabled())) return;
+      if (!(await deps.isEnabled())) {
+        if (settling !== undefined) await writeDueAt(undefined);
+        return;
+      }
       await deps.sync();
-      if (settling !== undefined && (await readDueAt()) === settling) {
+      if (settling !== undefined && changeSeq === startedSeq && (await readDueAt()) === settling) {
         await writeDueAt(undefined);
       }
     } catch (error) {
@@ -123,8 +129,13 @@ export function createBackgroundSyncScheduler(deps: BackgroundSyncDeps): Backgro
 
   return {
     onOutboxChanged() {
-      void writeDueAt(now() + debounceMs);
-      armTimer(debounceMs);
+      const seq = ++changeSeq;
+      void (async () => {
+        if (!(await deps.isEnabled())) return;
+        if (seq !== changeSeq) return;
+        void writeDueAt(now() + debounceMs);
+        armTimer(debounceMs);
+      })();
     },
     onAlarm(name) {
       if (name === PERIODIC_SYNC_ALARM) {
@@ -136,6 +147,7 @@ export function createBackgroundSyncScheduler(deps: BackgroundSyncDeps): Backgro
       void catchUpIfDue();
     },
     cancel() {
+      changeSeq += 1;
       if (timer !== null) clearTimeout(timer);
       timer = null;
     },
@@ -150,7 +162,13 @@ export function runBackgroundCloudSync(
   loadAdapter?: AnyAdapterLoader,
 ): Promise<SyncOutcome | { status: "skipped" }> {
   return withCloudSyncLock(async () =>
-    runAutoCloudSyncAll(await readCloudBackupEnabled(), Date.now, loadAdapter),
+    runAutoCloudSyncAll(
+      await readCloudBackupEnabled(),
+      Date.now,
+      loadAdapter,
+      undefined,
+      BACKGROUND_SYNC_STALE_MS,
+    ),
   );
 }
 
