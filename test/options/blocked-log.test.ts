@@ -449,4 +449,40 @@ describe("Blocked log pane", () => {
     });
     expect(() => handle.destroy()).not.toThrow();
   });
+
+  test("OBL-21 search matches mixed-case handles case-insensitively while export preserves original casing", async () => {
+    storageFake.data[accountItemKey("1")] = mkAccount({
+      key: "1",
+      handle: "MixedCase",
+      lastActionAt: 100,
+      blockCount: 1,
+    });
+    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
+
+    const search = document.querySelector<HTMLInputElement>('[aria-label="Search blocked log"]')!;
+    search.value = "mixedc";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(BLOCKED_LOG_SEARCH_DEBOUNCE_MS + 10);
+
+    expect(rowsOnScreen()).toHaveLength(1);
+    expect(rowsOnScreen()[0]?.textContent).toContain("@MixedCase");
+
+    const originalCreate = URL.createObjectURL.bind(URL);
+    let capturedBlob: Blob | undefined;
+    URL.createObjectURL = (blob: Blob) => {
+      capturedBlob = blob;
+      return originalCreate(blob);
+    };
+    try {
+      const exportButton = Array.from(document.querySelectorAll("button")).find(
+        (btn) => btn.textContent === "Export JSON",
+      )!;
+      exportButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settleMicrotasks();
+      const text = await capturedBlob?.text();
+      expect(text).toContain('"handle": "MixedCase"');
+    } finally {
+      URL.createObjectURL = originalCreate;
+    }
+  });
 });

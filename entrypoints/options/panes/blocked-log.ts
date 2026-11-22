@@ -11,7 +11,7 @@ import { createLiveNumber, formatCount } from "../../lib/live-number";
 import { createVirtualList, type VirtualList } from "../virtual-list";
 import { downloadJson } from "../download";
 
-export const BLOCKED_LOG_ROW_HEIGHT = 36;
+export const BLOCKED_LOG_ROW_HEIGHT = 40;
 export const BLOCKED_LOG_SEARCH_DEBOUNCE_MS = 120;
 export const JUMP_TO_TOP_THRESHOLD = 800;
 
@@ -72,7 +72,9 @@ export function formatRelativeShort(deltaMs: number): string {
 }
 
 type Row = {
-  account: BlockedAccount;
+  handle: string;
+  handleLower: string;
+  lastActionAt: number;
   action: "block" | "mute";
   source: RowSource;
   sync: RowSyncStatus;
@@ -112,12 +114,14 @@ export async function renderBlockedLogPane(
 
   const rows: Row[] = accounts
     .map((account) => ({
-      account,
+      handle: account.handle,
+      handleLower: account.handle.toLowerCase(),
+      lastActionAt: account.lastActionAt,
       action: primaryActionKind(account),
       source: primaryActionSource(account),
       sync: computeSyncStatus(account.key, pendingKeys, cloudEnabled),
     }))
-    .toSorted((a, b) => b.account.lastActionAt - a.account.lastActionAt);
+    .toSorted((a, b) => b.lastActionAt - a.lastActionAt);
 
   let searchQuery = "";
   let actionFilter: ActionFilter = "all";
@@ -235,10 +239,10 @@ export async function renderBlockedLogPane(
     downloadJson(
       "xblocker-blocked-log.json",
       rows.map((row) => ({
-        handle: row.account.handle,
+        handle: row.handle,
         action: row.action,
         source: row.source,
-        lastActionAt: row.account.lastActionAt,
+        lastActionAt: row.lastActionAt,
         sync: row.sync,
       })),
     );
@@ -288,7 +292,7 @@ export async function renderBlockedLogPane(
 
     const handleCell = document.createElement("span");
     handleCell.className = `${stylex.props(styles.cellHandle).className} xb-opt-cell-handle`;
-    handleCell.textContent = `@${row.account.handle}`;
+    handleCell.textContent = `@${row.handle}`;
 
     const actionCell = document.createElement("span");
     actionCell.className = `${stylex.props(styles.cellAction).className} xb-opt-cell-action`;
@@ -308,8 +312,8 @@ export async function renderBlockedLogPane(
 
     const whenCell = document.createElement("span");
     whenCell.className = `${stylex.props(styles.cellWhen).className} xb-opt-cell-when`;
-    whenCell.textContent = formatRelativeShort(now() - row.account.lastActionAt);
-    whenCell.title = new Date(row.account.lastActionAt).toLocaleString();
+    whenCell.textContent = formatRelativeShort(now() - row.lastActionAt);
+    whenCell.title = new Date(row.lastActionAt).toLocaleString();
 
     const syncCell = document.createElement("span");
     syncCell.className = `${stylex.props(styles.cellAction).className} xb-opt-cell-action`;
@@ -416,7 +420,7 @@ export async function renderBlockedLogPane(
       if (actionFilter !== "all" && row.action !== actionFilter) return false;
       if (syncFilter !== "all" && row.sync !== syncFilter) return false;
       if (sourceFilter !== "all" && row.source !== sourceFilter) return false;
-      if (searchQuery && !row.account.handle.toLowerCase().includes(searchQuery)) return false;
+      if (searchQuery && !row.handleLower.includes(searchQuery)) return false;
       return true;
     });
     setFooterCount(filtered.length);
