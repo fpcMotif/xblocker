@@ -65,6 +65,12 @@ const listWhitelistRef = makeFunctionReference<
   Record<string, never>,
   RemoteWhitelistEntry[]
 >("whitelist:listWhitelist");
+type WhitelistPage = { page: RemoteWhitelistEntry[]; isDone: boolean; continueCursor: string };
+const listWhitelistPageRef = makeFunctionReference<
+  "query",
+  { paginationOpts: { numItems: number; cursor: string | null } },
+  WhitelistPage
+>("whitelist:listWhitelistPage");
 
 let httpClient: { url: string; client: ConvexHttpClient } | undefined;
 function client(): ConvexHttpClient {
@@ -177,7 +183,30 @@ export async function pushWhitelistOutbox(items: WhitelistOutboxItem[]): Promise
 
 /** Pull all whitelist entries (both statuses) from Convex. */
 export async function pullWhitelist(): Promise<RemoteWhitelistEntry[]> {
-  return client().query(listWhitelistRef, {});
+  const entries: RemoteWhitelistEntry[] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    let result: WhitelistPage;
+    if (cursor === null) {
+      try {
+        result = await client().query(listWhitelistPageRef, {
+          paginationOpts: { numItems: PULL_PAGE_SIZE, cursor },
+        });
+      } catch (error) {
+        if (!isMissingFunctionError(error)) throw error;
+        return client().query(listWhitelistRef, {});
+      }
+    } else {
+      result = await client().query(listWhitelistPageRef, {
+        paginationOpts: { numItems: PULL_PAGE_SIZE, cursor },
+      });
+    }
+    entries.push(...result.page);
+    if (result.isDone) {
+      return entries;
+    }
+    cursor = result.continueCursor;
+  }
 }
 
 /** The whitelist collection's adapter. No `clear`: "Wipe cloud data" stays
