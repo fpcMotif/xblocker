@@ -20,7 +20,7 @@ The owner selected all ten audit findings for planning. Plan 011 was added by th
 | [007](007-lighter-blocked-log.md) | The Blocked log keeps slim rows and skips redundant re-renders ([#60](https://github.com/fpcMotif/xblocker/issues/60)) | P2 | S | — | DONE |
 | [008](008-live-popup-whitelist-count.md) | The popup's whitelist count follows storage changes ([#61](https://github.com/fpcMotif/xblocker/issues/61)) | P3 | S | — | DONE |
 | [009](009-page-whitelist-pull.md) | The whitelist cloud pull is paged ([#62](https://github.com/fpcMotif/xblocker/issues/62)) | P2 | S | — | DONE |
-| [010](010-keep-partial-push-progress.md) | A failed push keeps the batches the cloud already accepted ([#63](https://github.com/fpcMotif/xblocker/issues/63)) | P2 | S | — | TODO |
+| [010](010-keep-partial-push-progress.md) | A failed push keeps the batches the cloud already accepted ([#63](https://github.com/fpcMotif/xblocker/issues/63)) | P2 | S | — | DONE |
 | [011](011-design-background-action-queue.md) | Design the background block and mute queue, and build its tested core ([#48](https://github.com/fpcMotif/xblocker/issues/48)) | P2 | M | 003 | TODO |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale — finding fixed independently or approach abandoned)

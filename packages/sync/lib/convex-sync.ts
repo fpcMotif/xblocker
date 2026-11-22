@@ -103,13 +103,17 @@ function isMissingFunctionError(error: unknown): boolean {
  *  mutation. The OutboxItem -> args mapping lives in cloud-wire
  *  (`outboxToRecordBatches`) so it is unit-tested; this is the thin live-Convex I/O
  *  wrapper around it. */
-export async function pushOutbox(items: OutboxItem[]): Promise<string[]> {
+export async function pushOutbox(
+  items: OutboxItem[],
+  onAccepted?: (actionIds: string[]) => Promise<void>,
+): Promise<string[]> {
   const synced: string[] = [];
   let batchUnsupported = false;
   for (const batch of outboxToRecordBatches(items, PUSH_BATCH_SIZE)) {
     if (!batchUnsupported) {
       try {
         await client().mutation(recordActionsRef, { actions: batch.args });
+        await onAccepted?.(batch.actionIds);
         synced.push(...batch.actionIds);
         continue;
       } catch (error) {
@@ -119,6 +123,7 @@ export async function pushOutbox(items: OutboxItem[]): Promise<string[]> {
     }
     for (const item of batch.items) {
       await client().mutation(recordActionRef, outboxItemToRecordArgs(item));
+      await onAccepted?.([item.action.actionId]);
       synced.push(item.action.actionId);
     }
   }
@@ -172,10 +177,14 @@ export const convexAdapter = {
  *  its batched mutation, so there is no legacy per-item fallback to mirror here. The
  *  WhitelistOutboxItem -> args mapping lives in whitelist-wire (`whitelistOutboxToBatches`)
  *  so it is unit-tested; this is the thin live-Convex I/O wrapper around it. */
-export async function pushWhitelistOutbox(items: WhitelistOutboxItem[]): Promise<string[]> {
+export async function pushWhitelistOutbox(
+  items: WhitelistOutboxItem[],
+  onAccepted?: (actionIds: string[]) => Promise<void>,
+): Promise<string[]> {
   const synced: string[] = [];
   for (const batch of whitelistOutboxToBatches(items, PUSH_BATCH_SIZE)) {
     await client().mutation(upsertWhitelistEntriesRef, { entries: batch.args });
+    await onAccepted?.(batch.actionIds);
     synced.push(...batch.actionIds);
   }
   return synced;

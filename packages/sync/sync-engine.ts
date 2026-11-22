@@ -36,7 +36,7 @@ import {
  */
 export type CloudAdapter<Item = OutboxItem, Remote = RemoteAccount> = {
   isConfigured(): boolean;
-  push(items: Item[]): Promise<string[]>;
+  push(items: Item[], onAccepted?: (actionIds: string[]) => Promise<void>): Promise<string[]>;
   pull(): Promise<Remote[]>;
   clear?(): Promise<void>;
 };
@@ -197,7 +197,9 @@ export async function runCloudSync<Item, Remote>(
   // markSynced then drains — reading .length after that would under-report.
   const pendingCount = pending.length;
   if (pendingCount > 0) {
-    const synced = await adapter.push(pending);
+    const synced = await adapter.push(pending, (actionIds) =>
+      collection.store.markSynced(actionIds),
+    );
     await collection.store.markSynced(synced);
   }
   const remote = await adapter.pull();

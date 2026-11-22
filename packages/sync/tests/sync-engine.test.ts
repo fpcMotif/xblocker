@@ -34,7 +34,7 @@ import {
   withCloudSyncLock,
 } from "../sync-engine.ts";
 import { settleMicrotasks } from "../../../test/helpers/timers.ts";
-import type { OutboxItem, RemoteAccount } from "../../storage/blocked-store.ts";
+import { outboxItemKey, type OutboxItem, type RemoteAccount } from "../../storage/blocked-store.ts";
 import type { RemoteWhitelistEntry, WhitelistOutboxItem } from "../../storage/whitelist-store.ts";
 import { CLOUD_BACKUP_KEY } from "../../storage/chrome-storage.ts";
 import { resetTestEnvironment, storageFake } from "../../../test/setup.ts";
@@ -63,7 +63,10 @@ const acceptAll = (items: Array<OutboxItem | WhitelistOutboxItem>) =>
 function makeAdapter(
   overrides: {
     configured?: boolean;
-    push?: (items: OutboxItem[]) => Promise<string[]>;
+    push?: (
+      items: OutboxItem[],
+      onAccepted?: (actionIds: string[]) => Promise<void>,
+    ) => Promise<string[]>;
     pull?: () => Promise<RemoteAccount[]>;
   } = {},
 ) {
@@ -74,9 +77,11 @@ function makeAdapter(
       calls.isConfigured += 1;
       return configured;
     },
-    async push(items) {
+    async push(items, onAccepted) {
       calls.push += 1;
-      return overrides.push ? overrides.push(items) : items.map((item) => item.action.actionId);
+      return overrides.push
+        ? overrides.push(items, onAccepted)
+        : items.map((item) => item.action.actionId);
     },
     async pull() {
       calls.pull += 1;
@@ -209,6 +214,48 @@ describe("runCloudSync", () => {
     );
     expect(outcome).toEqual({ status: "synced", pushed: 0, pulled: 0, at: 99 });
     expect(calls).toEqual({ isConfigured: 1, push: 0, pull: 1 });
+  });
+
+  test("SE-10 a push failure mid-stream keeps batches already reported via onAccepted drained", async () => {
+    storageFake.data[outboxItemKey("a1")] = pendingItem("a1");
+    storageFake.data[outboxItemKey("a2")] = pendingItem("a2");
+    storageFake.data[outboxItemKey("a3")] = pendingItem("a3");
+    storageFake.data[outboxItemKey("a4")] = pendingItem("a4");
+
+    const { adapter } = makeAdapter({
+      push: async (_items, onAccepted) => {
+        await onAccepted?.(["a1", "a2"]);
+        throw new Error("batch 2 failed");
+      },
+    });
+
+    await expect(
+      runCloudSync(
+        blockedCollection,
+        () => 100,
+        () => Promise.resolve(adapter),
+      ),
+    ).rejects.toThrow("batch 2 failed");
+
+    const remaining = (await blockedCollection.store.pending()).map((item) => item.action.actionId);
+    expect(remaining).toEqual(["a3", "a4"]);
+  });
+
+  test("SE-11 an adapter that ignores onAccepted and returns all ids still drains the outbox", async () => {
+    storageFake.data[outboxItemKey("a1")] = pendingItem("a1");
+    storageFake.data[outboxItemKey("a2")] = pendingItem("a2");
+
+    const { adapter } = makeAdapter({
+      push: async (items) => items.map((item) => item.action.actionId),
+    });
+
+    const outcome = await runCloudSync(
+      blockedCollection,
+      () => 200,
+      () => Promise.resolve(adapter),
+    );
+    expect(outcome).toEqual({ status: "synced", pushed: 2, pulled: 0, at: 200 });
+    expect(await blockedCollection.store.pending()).toEqual([]);
   });
 
   test("SE-08 the default loadAdapter param falls back to the real convex-sync module and short-circuits when unconfigured (no network)", async () => {
