@@ -821,6 +821,256 @@ describe("cloud round-trip parity", () => {
     expect(list[0]!.idUnknown).toBe(false);
   });
 
+  test("BS-37 mergeRemote skips storage write when remote rows match local state", async () => {
+    const store = createBlockedStore();
+    storageFake.data["blockedAccounts"] = {
+      "1": mkAccount({
+        key: "1",
+        xUserId: "1",
+        handle: "spammer",
+        idUnknown: false,
+        firstActionAt: 10,
+        lastActionAt: 20,
+        blockCount: 2,
+        muteCount: 1,
+        status: "active",
+      }),
+    };
+
+    let setCalls = 0;
+    const originalSet = chrome.storage.local.set;
+    chrome.storage.local.set = (
+      items: Record<string, unknown>,
+      callback?: () => void,
+    ): Promise<void> => {
+      setCalls += 1;
+      return new Promise((resolve) => {
+        originalSet(items, () => {
+          callback?.();
+          resolve();
+        });
+      });
+    };
+    try {
+      await store.mergeRemote([
+        {
+          xUserId: "1",
+          handle: "spammer",
+          idUnknown: false,
+          firstActionAt: 10,
+          lastActionAt: 20,
+          blockCount: 2,
+          muteCount: 1,
+          status: "active",
+        },
+      ]);
+      expect(setCalls).toBe(0);
+    } finally {
+      chrome.storage.local.set = originalSet;
+    }
+  });
+
+  test("BS-38 mergeRemote writes once when a remote row changes a field", async () => {
+    const store = createBlockedStore();
+    storageFake.data["blockedAccounts"] = {
+      "1": mkAccount({
+        key: "1",
+        xUserId: "1",
+        handle: "spammer",
+        idUnknown: false,
+        firstActionAt: 10,
+        lastActionAt: 20,
+        blockCount: 2,
+        muteCount: 0,
+        status: "active",
+      }),
+    };
+
+    let setCalls = 0;
+    const originalSet = chrome.storage.local.set;
+    chrome.storage.local.set = (
+      items: Record<string, unknown>,
+      callback?: () => void,
+    ): Promise<void> => {
+      setCalls += 1;
+      return new Promise((resolve) => {
+        originalSet(items, () => {
+          callback?.();
+          resolve();
+        });
+      });
+    };
+    try {
+      await store.mergeRemote([
+        {
+          xUserId: "1",
+          handle: "spammer",
+          idUnknown: false,
+          firstActionAt: 10,
+          lastActionAt: 20,
+          blockCount: 5,
+          muteCount: 0,
+          status: "active",
+        },
+      ]);
+      expect(setCalls).toBe(1);
+      expect((await store.get("1"))?.blockCount).toBe(5);
+    } finally {
+      chrome.storage.local.set = originalSet;
+    }
+  });
+
+  test("BS-39 mergeRemote folds the first matching local account by xUserId", async () => {
+    const store = createBlockedStore();
+    storageFake.data["blockedAccounts"] = {
+      first_alias: mkAccount({
+        key: "first_alias",
+        xUserId: "99",
+        handle: "one",
+        idUnknown: false,
+        firstActionAt: 1,
+        lastActionAt: 2,
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      }),
+      second_alias: mkAccount({
+        key: "second_alias",
+        xUserId: "99",
+        handle: "two",
+        idUnknown: false,
+        firstActionAt: 1,
+        lastActionAt: 2,
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      }),
+    };
+
+    await store.mergeRemote([
+      {
+        xUserId: "99",
+        handle: "updated",
+        idUnknown: false,
+        firstActionAt: 1,
+        lastActionAt: 10,
+        blockCount: 4,
+        muteCount: 0,
+        status: "active",
+      },
+    ]);
+
+    expect((await store.get("first_alias"))?.blockCount).toBe(4);
+    expect((await store.get("second_alias"))?.blockCount).toBe(1);
+  });
+
+  test("BS-40 mergeRemote folds the first matching idUnknown account by handle", async () => {
+    const store = createBlockedStore();
+    storageFake.data["blockedAccounts"] = {
+      first_unknown: mkAccount({
+        key: "first_unknown",
+        handle: "GhostUser",
+        idUnknown: true,
+        firstActionAt: 1,
+        lastActionAt: 2,
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      }),
+      second_unknown: mkAccount({
+        key: "second_unknown",
+        handle: "ghostuser",
+        idUnknown: true,
+        firstActionAt: 1,
+        lastActionAt: 2,
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      }),
+    };
+
+    await store.mergeRemote([
+      {
+        xUserId: "777",
+        handle: "GHOSTUSER",
+        idUnknown: false,
+        firstActionAt: 1,
+        lastActionAt: 10,
+        blockCount: 3,
+        muteCount: 0,
+        status: "active",
+      },
+    ]);
+
+    expect((await store.get("first_unknown"))?.blockCount).toBe(3);
+    expect((await store.get("first_unknown"))?.xUserId).toBe("777");
+    expect((await store.get("second_unknown"))?.blockCount).toBe(1);
+  });
+
+  test("BS-41 mergeRemote finds an account inserted earlier in the same pull", async () => {
+    const store = createBlockedStore();
+    await store.mergeRemote([
+      {
+        xUserId: "55",
+        handle: "dup",
+        idUnknown: false,
+        firstActionAt: 10,
+        lastActionAt: 20,
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      },
+      {
+        xUserId: "55",
+        handle: "dup_renamed",
+        idUnknown: false,
+        firstActionAt: 5,
+        lastActionAt: 30,
+        blockCount: 3,
+        muteCount: 1,
+        status: "active",
+      },
+    ]);
+
+    const list = await store.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]?.handle).toBe("dup_renamed");
+    expect(list[0]?.blockCount).toBe(3);
+    expect(list[0]?.muteCount).toBe(1);
+  });
+
+  test("BS-42 mergeRemote indexes a newly inserted idUnknown row for later rows in the same pull", async () => {
+    const store = createBlockedStore();
+    await store.mergeRemote([
+      {
+        xUserId: "@newhandle",
+        handle: "NewHandle",
+        idUnknown: true,
+        firstActionAt: 10,
+        lastActionAt: 20,
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      },
+      {
+        xUserId: "888",
+        handle: "newhandle",
+        idUnknown: false,
+        firstActionAt: 10,
+        lastActionAt: 30,
+        blockCount: 2,
+        muteCount: 0,
+        status: "active",
+      },
+    ]);
+
+    const list = await store.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]?.xUserId).toBe("888");
+    expect(list[0]?.idUnknown).toBe(false);
+    expect(list[0]?.blockCount).toBe(2);
+  });
+
   // A minimal stand-in for convex/blocked.ts recordAction: it pins the contract that
   // outboxItemToRecordArgs targets (upsert on xUserId + aliasKey migration), so the
   // client mapping and the backend stay in agreement even though the real mutation runs

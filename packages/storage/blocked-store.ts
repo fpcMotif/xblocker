@@ -143,6 +143,19 @@ function isAccountMap(value: unknown): value is AccountMap {
   return typeof value === "object" && value !== null;
 }
 
+function sameRollup(a: BlockedAccount, b: BlockedAccount): boolean {
+  return (
+    a.handle === b.handle &&
+    a.idUnknown === b.idUnknown &&
+    a.xUserId === b.xUserId &&
+    a.firstActionAt === b.firstActionAt &&
+    a.lastActionAt === b.lastActionAt &&
+    a.blockCount === b.blockCount &&
+    a.muteCount === b.muteCount &&
+    a.status === b.status
+  );
+}
+
 export function createBlockedStore(): BlockedStore {
   // chrome.storage has no transactions, so read-modify-write mutations are
   // serialized through this chain; concurrent record/markSynced/mergeRemote
@@ -274,34 +287,33 @@ export function createBlockedStore(): BlockedStore {
       if (remote.length === 0) return Promise.resolve();
       return enqueueMutation(async () => {
         const map = await loadMap();
+        const keyByXUserId = new Map<string, string>();
+        const keyByUnknownHandle = new Map<string, string>();
+        for (const [candidate, account] of Object.entries(map)) {
+          if (account.xUserId && !keyByXUserId.has(account.xUserId)) {
+            keyByXUserId.set(account.xUserId, candidate);
+          }
+          if (account.idUnknown) {
+            const handleKey = normalizeHandleForLookup(account.handle);
+            if (!keyByUnknownHandle.has(handleKey)) {
+              keyByUnknownHandle.set(handleKey, candidate);
+            }
+          }
+        }
         let changed = false;
 
         for (const row of remote) {
           const key = accountKeyFor({ xUserId: row.xUserId, handle: row.handle });
-          let localKey = key in map ? key : undefined;
-          if (!localKey) {
-            for (const [candidate, account] of Object.entries(map)) {
-              if (account.xUserId === row.xUserId) {
-                localKey = candidate;
-                break;
-              }
-            }
-          }
+          let localKey = key in map ? key : keyByXUserId.get(row.xUserId);
           // Correlate a still-handle-keyed local record (id unknown) with a remote row that
           // now carries the id, by screen name — so an id learned on another device folds in
           // here instead of creating a duplicate account.
           if (!localKey && !row.idUnknown) {
-            const needle = normalizeHandleForLookup(row.handle);
-            for (const [candidate, account] of Object.entries(map)) {
-              if (account.idUnknown && normalizeHandleForLookup(account.handle) === needle) {
-                localKey = candidate;
-                break;
-              }
-            }
+            localKey = keyByUnknownHandle.get(normalizeHandleForLookup(row.handle));
           }
 
           if (!localKey) {
-            map[key] = {
+            const created: BlockedAccount = {
               key,
               handle: row.handle,
               idUnknown: row.idUnknown,
@@ -315,6 +327,16 @@ export function createBlockedStore(): BlockedStore {
               status: row.status,
               actions: [],
             };
+            map[key] = created;
+            if (created.xUserId && !keyByXUserId.has(created.xUserId)) {
+              keyByXUserId.set(created.xUserId, key);
+            }
+            if (created.idUnknown) {
+              const handleKey = normalizeHandleForLookup(created.handle);
+              if (!keyByUnknownHandle.has(handleKey)) {
+                keyByUnknownHandle.set(handleKey, key);
+              }
+            }
             changed = true;
             continue;
           }
@@ -322,7 +344,18 @@ export function createBlockedStore(): BlockedStore {
           const local = map[localKey];
           if (!local) continue;
           // Reconcile the local record with the remote snapshot (pure, unit-tested fold).
-          map[localKey] = foldAccountSnapshot(local, row);
+          const next = foldAccountSnapshot(local, row);
+          if (sameRollup(local, next)) continue;
+          map[localKey] = next;
+          if (next.xUserId && !keyByXUserId.has(next.xUserId)) {
+            keyByXUserId.set(next.xUserId, localKey);
+          }
+          if (local.idUnknown && !next.idUnknown) {
+            const handleKey = normalizeHandleForLookup(local.handle);
+            if (keyByUnknownHandle.get(handleKey) === localKey) {
+              keyByUnknownHandle.delete(handleKey);
+            }
+          }
           changed = true;
         }
 
