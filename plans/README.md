@@ -16,7 +16,7 @@ The owner selected all ten audit findings for planning. Plan 011 was added by th
 | [003](003-read-only-outbox-keys.md) | Reading the sync outbox loads only the outbox keys ([#56](https://github.com/fpcMotif/xblocker/issues/56)) | P1 | M | — | DONE |
 | [004](004-quiet-background-worker.md) | The background worker wakes and syncs only when there is work ([#57](https://github.com/fpcMotif/xblocker/issues/57)) | P1 | S | — | DONE |
 | [005](005-one-storage-key-per-account.md) | Each blocked account has its own storage key ([#58](https://github.com/fpcMotif/xblocker/issues/58)) | P1 | L | 002, 003 | DONE |
-| [006](006-virtualize-whitelist-table.md) | The whitelist table renders only the rows on screen ([#59](https://github.com/fpcMotif/xblocker/issues/59)) | P2 | M | — | TODO |
+| [006](006-virtualize-whitelist-table.md) | The whitelist table renders only the rows on screen ([#59](https://github.com/fpcMotif/xblocker/issues/59)) | P2 | M | — | DONE |
 | [007](007-lighter-blocked-log.md) | The Blocked log keeps slim rows and skips redundant re-renders ([#60](https://github.com/fpcMotif/xblocker/issues/60)) | P2 | S | — | TODO |
 | [008](008-live-popup-whitelist-count.md) | The popup's whitelist count follows storage changes ([#61](https://github.com/fpcMotif/xblocker/issues/61)) | P3 | S | — | TODO |
 | [009](009-page-whitelist-pull.md) | The whitelist cloud pull is paged ([#62](https://github.com/fpcMotif/xblocker/issues/62)) | P2 | S | — | TODO |

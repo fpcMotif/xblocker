@@ -16,7 +16,9 @@ import {
 } from "../../../packages/storage/whitelist-store";
 import { storageGet, SETTINGS_KEY } from "../../../packages/storage/chrome-storage";
 import { downloadJson, type DownloadFn } from "../download";
+import { createVirtualList, type VirtualList } from "../virtual-list";
 
+export const WHITELIST_ROW_HEIGHT = 40;
 export const WHITELIST_SEARCH_DEBOUNCE_MS = 120;
 export const WHITELIST_CONFIRM_WINDOW_MS = 3000;
 
@@ -70,15 +72,29 @@ const ROW_GRID = "minmax(0, 1fr) auto";
 
 type PaneHandle = { destroy(): void };
 
-export async function renderWhitelistPane(container: HTMLElement): Promise<PaneHandle> {
+export type WhitelistPaneOptions = {
+  getViewportHeight?: () => number;
+};
+
+export async function renderWhitelistPane(
+  container: HTMLElement,
+  opts: WhitelistPaneOptions = {},
+): Promise<PaneHandle> {
   const [whitelist, storedSettings] = await Promise.all([
     getWhitelist(),
     storageGet<unknown>(SETTINGS_KEY),
   ]);
   const confirmRequired = normalizeSettings(storedSettings).confirmDestructiveActions;
-  let entries = [...whitelist];
+  let entries = whitelist;
+  let entriesLower = whitelist.map((entry) => entry.toLowerCase());
   let searchQuery = "";
   let searchDebounce: ReturnType<typeof setTimeout> | undefined;
+  let confirmingHandle: string | undefined;
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  const removingHandles = new Set<string>();
+  let tableScroll: HTMLElement | undefined;
+  let virtualList: VirtualList<string> | undefined;
+  let onTableClick: ((event: MouseEvent) => void) | undefined;
 
   const wrapper = document.createElement("div");
   wrapper.className = `${stylex.props(styles.paneTable).className} xb-opt-pane-table`;
@@ -161,50 +177,136 @@ export async function renderWhitelistPane(container: HTMLElement): Promise<PaneH
   wrapper.append(header, toolbar, addCaption, importResult, tableArea, footer);
   container.replaceChildren(wrapper);
 
-  function createRemoveControl(handle: string): HTMLButtonElement {
-    const button = document.createElement("button");
-    button.className = `${stylex.props(styles.ghostIcon).className} xb-opt-ghost-icon`;
-    button.setAttribute("aria-label", `Remove ${handle} from whitelist`);
-    button.appendChild(createIcon("cross", 14));
-
-    let confirmTimer: ReturnType<typeof setTimeout> | undefined;
-
-    function resetControl(): void {
-      if (confirmTimer !== undefined) {
-        clearTimeout(confirmTimer);
-        confirmTimer = undefined;
-      }
-      button.dataset.confirming = "false";
-      button.replaceChildren(createIcon("cross", 14));
+  function clearConfirm(): void {
+    if (confirmTimer !== undefined) {
+      clearTimeout(confirmTimer);
+      confirmTimer = undefined;
     }
+    confirmingHandle = undefined;
+  }
 
-    async function commitRemove(): Promise<void> {
-      resetControl();
-      await removeFromWhitelist(handle);
-      entries = entries.filter((entry) => entry.toLowerCase() !== handle.toLowerCase());
-      drawTable();
+  function teardownTable(): void {
+    if (tableScroll && onTableClick) {
+      tableScroll.removeEventListener("click", onTableClick);
     }
-
-    button.addEventListener("click", () => {
-      if (!confirmRequired || button.dataset.confirming === "true") {
-        void commitRemove();
-        return;
-      }
-      button.dataset.confirming = "true";
-      button.textContent = "Confirm?";
-      confirmTimer = setTimeout(resetControl, WHITELIST_CONFIRM_WINDOW_MS);
-    });
-
-    return button;
+    onTableClick = undefined;
+    tableScroll = undefined;
+    virtualList?.destroy();
+    virtualList = undefined;
   }
 
   function visibleEntries(): string[] {
     if (!searchQuery) return entries;
     const needle = searchQuery.toLowerCase();
-    return entries.filter((handle) => handle.toLowerCase().includes(needle));
+    const matched: string[] = [];
+    for (const [index, entry] of entries.entries()) {
+      if (entriesLower[index]?.includes(needle)) {
+        matched.push(entry);
+      }
+    }
+    return matched;
   }
 
-  function drawTable(): void {
+  function renderRow(handle: string): HTMLElement {
+    const row = document.createElement("div");
+    row.className = `${stylex.props(styles.tableRow).className} xb-opt-table-row`;
+    row.style.gridTemplateColumns = ROW_GRID;
+    row.tabIndex = 0;
+
+    const handleCell = document.createElement("span");
+    handleCell.className = `${stylex.props(styles.cellHandle).className} xb-opt-cell-handle`;
+    handleCell.textContent = `@${handle}`;
+
+    const button = document.createElement("button");
+    button.className = `${stylex.props(styles.ghostIcon).className} xb-opt-ghost-icon`;
+    button.setAttribute("aria-label", `Remove ${handle} from whitelist`);
+    button.dataset.handle = handle;
+    if (confirmingHandle === handle) {
+      button.dataset.confirming = "true";
+      button.textContent = "Confirm?";
+    } else {
+      button.dataset.confirming = "false";
+      button.appendChild(createIcon("cross", 14));
+    }
+
+    row.append(handleCell, button);
+    return row;
+  }
+
+  function createTableHeader(): HTMLElement {
+    const head = document.createElement("div");
+    head.className = `${stylex.props(styles.tableHead).className} xb-opt-table-head`;
+    head.style.gridTemplateColumns = ROW_GRID;
+    const handleHead = document.createElement("span");
+    handleHead.textContent = "Handle";
+    head.append(handleHead, document.createElement("span"));
+    return head;
+  }
+
+  async function commitRemove(handle: string): Promise<void> {
+    removingHandles.add(handle);
+    try {
+      await removeFromWhitelist(handle);
+      const index = entriesLower.indexOf(handle.toLowerCase());
+      if (index !== -1) {
+        entries.splice(index, 1);
+        entriesLower.splice(index, 1);
+      }
+      refresh();
+    } finally {
+      removingHandles.delete(handle);
+    }
+  }
+
+  function buildTable(): void {
+    const table = document.createElement("div");
+    table.className = `${stylex.props(styles.table).className} xb-opt-table`;
+    const head = createTableHeader();
+
+    const scroll = document.createElement("div");
+    scroll.className = `${stylex.props(styles.tableScroll).className} xb-opt-table-scroll`;
+    table.append(head, scroll);
+    tableArea.replaceChildren(table);
+    tableScroll = scroll;
+
+    virtualList = createVirtualList<string>({
+      container: scroll,
+      rowHeight: WHITELIST_ROW_HEIGHT,
+      renderRow,
+      ...(opts.getViewportHeight ? { getViewportHeight: opts.getViewportHeight } : undefined),
+    });
+
+    onTableClick = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest<HTMLButtonElement>("button[data-handle]");
+      if (!button) return;
+      const handle = button.dataset.handle;
+      if (!handle || removingHandles.has(handle)) return;
+
+      if (!confirmRequired || confirmingHandle === handle) {
+        clearConfirm();
+        void commitRemove(handle);
+        return;
+      }
+
+      clearConfirm();
+      const prevButton = scroll.querySelector<HTMLButtonElement>('button[data-confirming="true"]');
+      if (prevButton && prevButton !== button) {
+        prevButton.dataset.confirming = "false";
+        prevButton.replaceChildren(createIcon("cross", 14));
+      }
+      confirmingHandle = handle;
+      button.dataset.confirming = "true";
+      button.textContent = "Confirm?";
+      confirmTimer = setTimeout(() => {
+        clearConfirm();
+        virtualList?.render();
+      }, WHITELIST_CONFIRM_WINDOW_MS);
+    };
+    scroll.addEventListener("click", onTableClick);
+  }
+
+  function refresh(): void {
     const visible = visibleEntries();
 
     footer.style.display = entries.length === 0 ? "none" : "";
@@ -215,6 +317,7 @@ export async function renderWhitelistPane(container: HTMLElement): Promise<PaneH
         : `${visible.length} of ${entries.length} ${noun}`;
 
     if (entries.length === 0) {
+      teardownTable();
       const empty = document.createElement("div");
       empty.className = `${stylex.props(shellStyles.empty).className} xb-opt-empty`;
       const title = document.createElement("p");
@@ -226,40 +329,23 @@ export async function renderWhitelistPane(container: HTMLElement): Promise<PaneH
       return;
     }
 
-    const table = document.createElement("div");
-    table.className = `${stylex.props(styles.table).className} xb-opt-table`;
-
-    const head = document.createElement("div");
-    head.className = `${stylex.props(styles.tableHead).className} xb-opt-table-head`;
-    head.style.gridTemplateColumns = ROW_GRID;
-    const handleHead = document.createElement("span");
-    handleHead.textContent = "Handle";
-    head.append(handleHead, document.createElement("span"));
-    table.appendChild(head);
-
     if (visible.length === 0) {
+      teardownTable();
+      const table = document.createElement("div");
+      table.className = `${stylex.props(styles.table).className} xb-opt-table`;
       const noMatches = document.createElement("p");
       noMatches.className = `${stylex.props(styles.fieldCaption).className} xb-opt-field-caption`;
       noMatches.style.padding = "16px";
       noMatches.textContent = `No handles match "${searchQuery}".`;
-      table.appendChild(noMatches);
+      table.append(createTableHeader(), noMatches);
+      tableArea.replaceChildren(table);
+      return;
     }
 
-    for (const handle of visible) {
-      const row = document.createElement("div");
-      row.className = `${stylex.props(styles.tableRow).className} xb-opt-table-row`;
-      row.style.gridTemplateColumns = ROW_GRID;
-      row.tabIndex = 0;
-
-      const handleCell = document.createElement("span");
-      handleCell.className = `${stylex.props(styles.cellHandle).className} xb-opt-cell-handle`;
-      handleCell.textContent = `@${handle}`;
-
-      row.append(handleCell, createRemoveControl(handle));
-      table.appendChild(row);
+    if (!tableScroll || !virtualList) {
+      buildTable();
     }
-
-    tableArea.replaceChildren(table);
+    virtualList?.setItems(visible);
   }
 
   const submitAdd = async (event: SubmitEvent): Promise<void> => {
@@ -268,15 +354,19 @@ export async function renderWhitelistPane(container: HTMLElement): Promise<PaneH
     const result: WhitelistAddResult = await addToWhitelist(raw);
     if (result === "added") {
       const username = normalizeUsername(raw);
-      if (username) entries = [...entries, username];
+      if (username) {
+        entries.push(username);
+        entriesLower.push(username.toLowerCase());
+      }
       addInput.value = "";
       addInput.removeAttribute("data-invalid");
       addCaption.hidden = true;
-      drawTable();
+      refresh();
       addInput.focus();
-      tableArea
-        .querySelector(".xb-opt-table-row:last-child")
-        ?.scrollIntoView?.({ block: "nearest" });
+      if (!searchQuery && tableScroll && virtualList) {
+        tableScroll.scrollTop = entries.length * WHITELIST_ROW_HEIGHT;
+        virtualList.render();
+      }
       return;
     }
     addInput.dataset.invalid = "true";
@@ -297,7 +387,7 @@ export async function renderWhitelistPane(container: HTMLElement): Promise<PaneH
     if (searchDebounce !== undefined) clearTimeout(searchDebounce);
     searchDebounce = setTimeout(() => {
       searchQuery = searchInput.value.trim();
-      drawTable();
+      refresh();
     }, WHITELIST_SEARCH_DEBOUNCE_MS);
   });
 
@@ -329,17 +419,20 @@ export async function renderWhitelistPane(container: HTMLElement): Promise<PaneH
     importResult.removeAttribute("data-tone");
     importResult.textContent = `Imported ${outcome.added}, skipped ${outcome.skippedDuplicates} duplicates.`;
     entries = await getWhitelist();
-    drawTable();
+    entriesLower = entries.map((entry) => entry.toLowerCase());
+    refresh();
   };
   fileInput.addEventListener("change", () => {
     void importFile();
   });
 
-  drawTable();
+  refresh();
 
   return {
     destroy() {
       if (searchDebounce !== undefined) clearTimeout(searchDebounce);
+      clearConfirm();
+      teardownTable();
     },
   };
 }
