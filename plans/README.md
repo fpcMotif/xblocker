@@ -10,8 +10,8 @@ The owner selected all ten audit findings for planning. Plan 011 was added by th
 
 | Plan | Title | Priority | Effort | Depends on | Status |
 |------|-------|----------|--------|------------|--------|
-| [001](001-gate-bot-sentry-observer.md) | The Bot Sentry does no work while auto-block is off | P1 | S | — | DONE (branch `advisor/001-gate-bot-sentry-observer`, commit `97a1b74`, not merged) |
-| [012](012-bun-native-toolchain.md) | Type-check, lint, and format with Bun's built-in tools | P0 | M | — (run first) | DONE (branch `advisor/012-bun-native-toolchain`, commit `11dea31`, not merged; `bun run design` unverified, no Playwright browser) |
+| [001](001-gate-bot-sentry-observer.md) | The Bot Sentry does no work while auto-block is off | P1 | S | — | DONE (merged into `feat/options-page-polish` at `35fb640`) |
+| [012](012-bun-native-toolchain.md) | Type-check, lint, and format with Bun's built-in tools | P0 | M | — (run first) | DONE (merged into `feat/options-page-polish` at `00eecf8`) |
 | [002](002-index-cloud-merge.md) | A cloud pull merges in linear time and writes only on change ([#55](https://github.com/fpcMotif/xblocker/issues/55)) | P1 | S | — | DONE |
 | [003](003-read-only-outbox-keys.md) | Reading the sync outbox loads only the outbox keys ([#56](https://github.com/fpcMotif/xblocker/issues/56)) | P1 | M | — | DONE |
 | [004](004-quiet-background-worker.md) | The background worker wakes and syncs only when there is work ([#57](https://github.com/fpcMotif/xblocker/issues/57)) | P1 | S | — | DONE |
@@ -21,7 +21,7 @@ The owner selected all ten audit findings for planning. Plan 011 was added by th
 | [008](008-live-popup-whitelist-count.md) | The popup's whitelist count follows storage changes ([#61](https://github.com/fpcMotif/xblocker/issues/61)) | P3 | S | — | DONE |
 | [009](009-page-whitelist-pull.md) | The whitelist cloud pull is paged ([#62](https://github.com/fpcMotif/xblocker/issues/62)) | P2 | S | — | DONE |
 | [010](010-keep-partial-push-progress.md) | A failed push keeps the batches the cloud already accepted ([#63](https://github.com/fpcMotif/xblocker/issues/63)) | P2 | S | — | DONE |
-| [011](011-design-background-action-queue.md) | Design the background block and mute queue, and build its tested core ([#48](https://github.com/fpcMotif/xblocker/issues/48)) | P2 | M | 003 | TODO |
+| [011](011-design-background-action-queue.md) | Design the background block and mute queue, and build its tested core ([#48](https://github.com/fpcMotif/xblocker/issues/48)) | P2 | M | 003 | DONE |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale — finding fixed independently or approach abandoned)
 
