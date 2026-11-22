@@ -18,7 +18,7 @@ The owner selected all ten audit findings for planning. Plan 011 was added by th
 | [005](005-one-storage-key-per-account.md) | Each blocked account has its own storage key ([#58](https://github.com/fpcMotif/xblocker/issues/58)) | P1 | L | 002, 003 | DONE |
 | [006](006-virtualize-whitelist-table.md) | The whitelist table renders only the rows on screen ([#59](https://github.com/fpcMotif/xblocker/issues/59)) | P2 | M | — | DONE |
 | [007](007-lighter-blocked-log.md) | The Blocked log keeps slim rows and skips redundant re-renders ([#60](https://github.com/fpcMotif/xblocker/issues/60)) | P2 | S | — | DONE |
-| [008](008-live-popup-whitelist-count.md) | The popup's whitelist count follows storage changes ([#61](https://github.com/fpcMotif/xblocker/issues/61)) | P3 | S | — | TODO |
+| [008](008-live-popup-whitelist-count.md) | The popup's whitelist count follows storage changes ([#61](https://github.com/fpcMotif/xblocker/issues/61)) | P3 | S | — | DONE |
 | [009](009-page-whitelist-pull.md) | The whitelist cloud pull is paged ([#62](https://github.com/fpcMotif/xblocker/issues/62)) | P2 | S | — | TODO |
 | [010](010-keep-partial-push-progress.md) | A failed push keeps the batches the cloud already accepted ([#63](https://github.com/fpcMotif/xblocker/issues/63)) | P2 | S | — | TODO |
 | [011](011-design-background-action-queue.md) | Design the background block and mute queue, and build its tested core ([#48](https://github.com/fpcMotif/xblocker/issues/48)) | P2 | M | 003 | TODO |

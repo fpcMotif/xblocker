@@ -21,6 +21,7 @@ import {
   isWhitelisted,
   markWhitelistSynced,
   mergeRemoteWhitelist,
+  onWhitelistCountChange,
   pendingWhitelistOutbox,
   removeFromWhitelist,
   createWhitelistStore,
@@ -839,5 +840,53 @@ describe("fake-cloud round trip (the Convex handler's fold, pinned locally)", ()
     storageFake.data[WHITELIST_OUTBOX_STORAGE_KEY] = [];
     await mergeRemoteWhitelist(cloud.list());
     expect(await getWhitelist()).toEqual(["bob"]);
+  });
+});
+
+describe("onWhitelistCountChange", () => {
+  beforeEach(() => {
+    resetTestEnvironment();
+  });
+
+  test("WL-51 forwards local whitelist count changes, reports 0 on removal, ignores other areas/keys, and unsubscribes", () => {
+    const listeners: Array<(c: Record<string, { newValue?: unknown }>, area: string) => void> = [];
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- install a runtime onChanged fake the static chrome typings don't model.
+    const chromeStorage = chrome.storage as unknown as Record<string, unknown>;
+    const originalOnChanged = chromeStorage["onChanged"];
+    chromeStorage["onChanged"] = {
+      addListener(fn: (c: Record<string, { newValue?: unknown }>, area: string) => void) {
+        listeners.push(fn);
+      },
+      removeListener(fn: (c: Record<string, { newValue?: unknown }>, area: string) => void) {
+        const index = listeners.indexOf(fn);
+        if (index !== -1) listeners.splice(index, 1);
+      },
+    };
+    try {
+      const counts: number[] = [];
+      const unsubscribe = onWhitelistCountChange((count) => counts.push(count));
+      const fire = (changes: Record<string, { newValue?: unknown }>, area: string) => {
+        for (const listener of listeners) listener(changes, area);
+      };
+
+      fire({ whitelist: { newValue: ["a", "b"] } }, "sync");
+      fire({ settings: { newValue: {} } }, "local");
+      fire({ whitelist: { newValue: ["a", "b"] } }, "local");
+      fire({ whitelist: {} }, "local");
+
+      expect(counts).toEqual([2, 0]);
+
+      unsubscribe();
+      expect(listeners).toHaveLength(0);
+    } finally {
+      chromeStorage["onChanged"] = originalOnChanged;
+    }
+  });
+
+  test("WL-52 returns a callable no-op when chrome.storage.onChanged is unavailable", () => {
+    const unsubscribe = onWhitelistCountChange(() => {
+      throw new Error("should never fire without onChanged");
+    });
+    expect(() => unsubscribe()).not.toThrow();
   });
 });

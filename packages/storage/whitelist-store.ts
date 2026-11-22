@@ -114,6 +114,20 @@ export function getWhitelist(): Promise<string[]> {
   return readWhitelist().then((read) => read.whitelist);
 }
 
+export function onWhitelistCountChange(callback: (count: number) => void): () => void {
+  const onChanged = chrome.storage?.onChanged;
+  if (!onChanged || typeof onChanged.addListener !== "function") {
+    return () => {};
+  }
+  const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+    const change = changes[WHITELIST_KEY];
+    if (areaName !== "local" || !change) return;
+    callback(Array.isArray(change.newValue) ? change.newValue.length : 0);
+  };
+  onChanged.addListener(listener);
+  return () => onChanged.removeListener(listener);
+}
+
 // X handles are case-insensitive.
 function matchesHandle(entry: string, username: string): boolean {
   return entry.toLowerCase() === username.toLowerCase();

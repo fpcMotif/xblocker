@@ -213,6 +213,36 @@ describe("popup stat strip", () => {
       chromeStorage["onChanged"] = originalOnChanged;
     }
   });
+
+  test("PU-09b a whitelist change while the popup is open updates the whitelist card live", async () => {
+    type ChangeListener = (changes: Record<string, { newValue?: unknown }>, area: string) => void;
+    const listeners: ChangeListener[] = [];
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- install a runtime onChanged fake the static chrome typings don't model.
+    const chromeStorage = chrome.storage as unknown as Record<string, unknown>;
+    const originalOnChanged = chromeStorage["onChanged"];
+    chromeStorage["onChanged"] = {
+      addListener: (fn: ChangeListener) => listeners.push(fn),
+      removeListener: () => {},
+    };
+    try {
+      const { clock, frames, timeouts } = createFakeClock();
+      await renderPopup(document.body, { clock });
+      expect(statValues()).toEqual(["0", "0", "0"]);
+
+      for (const listener of listeners) {
+        listener({ whitelist: { newValue: ["a", "b", "c"] } }, "local");
+      }
+
+      expect(timeouts).toHaveLength(1);
+      timeouts[0]?.run();
+      frames[0]?.(0);
+      frames[1]?.(ANIMATE_MS);
+
+      expect(statValues()).toEqual(["0", "0", "3"]);
+    } finally {
+      chromeStorage["onChanged"] = originalOnChanged;
+    }
+  });
 });
 
 describe("popup settings toggles", () => {

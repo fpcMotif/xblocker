@@ -17,7 +17,7 @@ import { XB_FONT_STACK } from "../lib/design-tokens";
 import { createIcon } from "../lib/icons";
 import { createLiveNumber, type LiveNumber, type LiveNumberClock } from "../lib/live-number";
 import { readSettings, type Settings } from "../../packages/storage/settings";
-import { getWhitelist } from "../../packages/storage/whitelist-store";
+import { getWhitelist, onWhitelistCountChange } from "../../packages/storage/whitelist-store";
 
 // The popup renders rows for only two of the four settings keys (keyboardMode is reserved
 // for future j/k navigation; maxReplies lives on the settings page) but always round-trips
@@ -472,6 +472,10 @@ export async function renderPopup(root: HTMLElement, opts: RenderPopupOptions = 
   blockedStore.onChange((next: BlockedStats) => {
     statStrip.blockedLive.set(next.blocked);
     statStrip.mutedLive.set(next.muted);
+  });
+
+  onWhitelistCountChange((count) => {
+    statStrip.whitelistLive.set(count);
   });
 
   // Best guess before the port's configured-check below resolves: "off" needs no Convex
