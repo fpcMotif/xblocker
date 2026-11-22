@@ -197,7 +197,7 @@ describe("runCloudSync", () => {
     expect(calls).toEqual({ isConfigured: 1, push: 1, pull: 1 });
     expect(storageFake.data["blockedOutbox"]).toEqual([]);
     expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 12345 });
-    expect(storageFake.data["blockedAccounts"]).toMatchObject({ "2": { handle: "other" } });
+    expect(storageFake.data["blockedAccount:2"]).toMatchObject({ handle: "other" });
   });
 
   test("SE-07 skips the push round-trip entirely when nothing is queued", async () => {

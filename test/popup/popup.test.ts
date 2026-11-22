@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { ANIMATE_MS, type LiveNumberClock } from "../../entrypoints/lib/live-number.ts";
+import { accountItemKey } from "../../packages/storage/blocked-store.ts";
 import {
   mountPopupIfPresent,
   renderPopup as renderPopupBase,
@@ -142,9 +143,7 @@ describe("renderPopup structure", () => {
       return originalRaf.call(window, cb);
     };
     try {
-      storageFake.data["blockedAccounts"] = {
-        "1": seedAccount("1", { blockCount: 3, muteCount: 2 }),
-      };
+      storageFake.data[accountItemKey("1")] = seedAccount("1", { blockCount: 3, muteCount: 2 });
       await renderPopup(document.body);
       // The first set() on each stat's live number renders instantly (mount contract),
       // so no animation frame is ever scheduled for the initial paint.
@@ -165,11 +164,9 @@ describe("popup stat strip", () => {
   });
 
   test("PU-07 shows the real blocked/muted/whitelisted counts on mount", async () => {
-    storageFake.data["blockedAccounts"] = {
-      "1": seedAccount("1", { blockCount: 2, muteCount: 0 }),
-      "2": seedAccount("2", { blockCount: 0, muteCount: 1 }),
-      "3": seedAccount("3", { blockCount: 1, muteCount: 1 }),
-    };
+    storageFake.data[accountItemKey("1")] = seedAccount("1", { blockCount: 2, muteCount: 0 });
+    storageFake.data[accountItemKey("2")] = seedAccount("2", { blockCount: 0, muteCount: 1 });
+    storageFake.data[accountItemKey("3")] = seedAccount("3", { blockCount: 1, muteCount: 1 });
     storageFake.data["whitelist"] = ["trusted_user"];
 
     await renderPopup(document.body);
@@ -198,8 +195,9 @@ describe("popup stat strip", () => {
       await renderPopup(document.body, { clock });
       expect(statValues()).toEqual(["0", "0", "0"]);
 
-      const map = { "9": seedAccount("9", { blockCount: 1, muteCount: 0 }) };
-      for (const listener of listeners) listener({ blockedAccounts: { newValue: map } }, "local");
+      for (const listener of listeners) {
+        listener({ blockedStats: { newValue: { accounts: 1, blocked: 1, muted: 0 } } }, "local");
+      }
 
       // A real delta never repaints synchronously (see live-number.ts): it debounces
       // 100ms then animates 180ms. The blocked cell moved 0 -> 1 (one timeout); the

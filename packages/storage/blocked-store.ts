@@ -30,11 +30,22 @@ import {
 import { storageGetByPrefix, storageRemove, storageSet } from "./chrome-storage";
 
 const ACCOUNTS_KEY = "blockedAccounts";
+const ACCOUNT_ITEM_PREFIX = "blockedAccount:";
+const XID_ALIAS_PREFIX = "blockedXid:";
+const STATS_KEY = "blockedStats";
 const LEGACY_OUTBOX_KEY = "blockedOutbox";
 const OUTBOX_ITEM_PREFIX = `${LEGACY_OUTBOX_KEY}:`;
 
 /** The legacy outbox array's storage key. */
 export const OUTBOX_STORAGE_KEY = LEGACY_OUTBOX_KEY;
+
+export function accountItemKey(storeKey: string): string {
+  return `${ACCOUNT_ITEM_PREFIX}${storeKey}`;
+}
+
+export function xidAliasKey(xUserId: string): string {
+  return `${XID_ALIAS_PREFIX}${xUserId}`;
+}
 
 /** The storage key that holds one queued action. */
 export function outboxItemKey(actionId: string): string {
@@ -90,10 +101,6 @@ export type OutboxItem = {
 export type RemoteAccount = RemoteAccountSnapshot;
 
 export interface BlockedStore {
-  has(key: string): Promise<boolean>;
-  get(key: string): Promise<BlockedAccount | undefined>;
-  /** Best-effort reuse check by screen name (used before a block, when no id is known yet). */
-  hasActiveHandle(handle: string): Promise<boolean>;
   record(input: RecordInput): Promise<BlockedAccount>;
   list(): Promise<BlockedAccount[]>;
   stats(): Promise<BlockedStats>;
@@ -135,12 +142,52 @@ function readKey<T>(key: string): Promise<T | undefined> {
   });
 }
 
+function readKeys(keys: string[]): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    chrome.storage.local.get(keys, (result: Record<string, unknown> | undefined) => {
+      if (result === undefined) {
+        reject(new Error(`chrome.storage.local read of ${keys.join(",")} failed`));
+        return;
+      }
+      resolve(result);
+    });
+  });
+}
+
 function normalizeHandleForLookup(handle: string): string {
   return handle.replace(/^@/, "").trim().toLowerCase();
 }
 
 function isAccountMap(value: unknown): value is AccountMap {
   return typeof value === "object" && value !== null;
+}
+
+function isBlockedAccount(value: unknown): value is BlockedAccount {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "key" in value &&
+    typeof value.key === "string" &&
+    "handle" in value &&
+    typeof value.handle === "string"
+  );
+}
+
+function isBlockedStats(value: unknown): value is BlockedStats {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "accounts" in value &&
+    typeof value.accounts === "number" &&
+    "blocked" in value &&
+    typeof value.blocked === "number" &&
+    "muted" in value &&
+    typeof value.muted === "number"
+  );
+}
+
+function sameStats(a: BlockedStats, b: BlockedStats): boolean {
+  return a.accounts === b.accounts && a.blocked === b.blocked && a.muted === b.muted;
 }
 
 function sameRollup(a: BlockedAccount, b: BlockedAccount): boolean {
@@ -179,6 +226,7 @@ export function createBlockedStore(): BlockedStore {
   // reads are therefore best-effort snapshots of that eventually-consistent state,
   // not a reason to add a stronger (re-read-and-revalidate) write here.
   let mutationChain: Promise<unknown> = Promise.resolve();
+  let migrationPromise: Promise<void> | undefined;
 
   function enqueueMutation<T>(mutate: () => Promise<T>): Promise<T> {
     const run = mutationChain.then(mutate);
@@ -186,57 +234,109 @@ export function createBlockedStore(): BlockedStore {
     return run;
   }
 
-  async function loadMap(): Promise<AccountMap> {
-    return (await readKey<AccountMap>(ACCOUNTS_KEY)) ?? {};
-  }
-
-  /** Locate an existing record for `input`, tolerating handle-keyed records that
-   *  predate us learning a numeric id. */
-  function findExistingKey(map: AccountMap, input: RecordInput): string | undefined {
-    const directKey = accountKeyFor(input);
-    if (directKey in map) return directKey;
-
-    if (input.xUserId) {
-      const handleKey = accountKeyFor({ handle: input.handle });
-      if (handleKey in map) return handleKey;
-      for (const [key, account] of Object.entries(map)) {
-        if (account.xUserId === input.xUserId) return key;
+  async function readAccountsMap(): Promise<AccountMap> {
+    const raw = await storageGetByPrefix(ACCOUNT_ITEM_PREFIX);
+    const map: AccountMap = {};
+    for (const [storageKey, value] of Object.entries(raw)) {
+      if (isBlockedAccount(value)) {
+        map[storageKey.slice(ACCOUNT_ITEM_PREFIX.length)] = value;
       }
     }
-    return undefined;
+    return map;
+  }
+
+  async function migrate(): Promise<void> {
+    const legacy = await readKey<unknown>(ACCOUNTS_KEY);
+    if (!isAccountMap(legacy)) return;
+
+    const union = await readAccountsMap();
+    const write: Record<string, unknown> = {};
+
+    for (const [storeKey, account] of Object.entries(legacy)) {
+      if (!(storeKey in union) && isBlockedAccount(account)) {
+        union[storeKey] = account;
+        write[accountItemKey(storeKey)] = account;
+        if (account.xUserId && account.xUserId !== storeKey) {
+          write[xidAliasKey(account.xUserId)] = storeKey;
+        }
+      }
+    }
+
+    write[STATS_KEY] = summarizeAccounts(Object.values(union));
+    await storageSet(write);
+    await storageRemove(ACCOUNTS_KEY);
+  }
+
+  function ensureMigrated(): Promise<void> {
+    if (!migrationPromise) {
+      migrationPromise = migrate().catch((error: unknown) => {
+        migrationPromise = undefined;
+        throw error;
+      });
+    }
+    return migrationPromise;
   }
 
   return {
-    async has(key) {
-      const map = await loadMap();
-      return key in map;
-    },
-
-    async get(key) {
-      const map = await loadMap();
-      return map[key];
-    },
-
-    async hasActiveHandle(handle) {
-      const needle = normalizeHandleForLookup(handle);
-      const map = await loadMap();
-      return Object.values(map).some(
-        (account) =>
-          account.status === "active" && normalizeHandleForLookup(account.handle) === needle,
-      );
-    },
-
     record(input) {
       return enqueueMutation(async () => {
-        const map = await loadMap();
-        const existingKey = findExistingKey(map, input);
-        const existing = existingKey ? map[existingKey] : undefined;
+        await ensureMigrated();
+        const directKey = accountKeyFor(input);
+        const directStorageKey = accountItemKey(directKey);
+        const handleKey = input.xUserId ? accountKeyFor({ handle: input.handle }) : undefined;
+        const handleStorageKey = handleKey ? accountItemKey(handleKey) : undefined;
+        const aliasKey = input.xUserId ? xidAliasKey(input.xUserId) : undefined;
+        const keysToRead = [directStorageKey, STATS_KEY];
+        if (handleStorageKey && aliasKey) {
+          keysToRead.push(handleStorageKey, aliasKey);
+        }
+
+        const read = await readKeys(keysToRead);
+        let existingKey: string | undefined;
+        let existing: BlockedAccount | undefined;
+        const directVal = read[directStorageKey];
+        if (isBlockedAccount(directVal)) {
+          existingKey = directKey;
+          existing = directVal;
+        } else if (handleKey && handleStorageKey && aliasKey) {
+          const handleVal = read[handleStorageKey];
+          if (isBlockedAccount(handleVal)) {
+            existingKey = handleKey;
+            existing = handleVal;
+          } else {
+            const aliasTarget = read[aliasKey];
+            if (typeof aliasTarget === "string") {
+              const aliasVal = await readKey<unknown>(accountItemKey(aliasTarget));
+              if (isBlockedAccount(aliasVal)) {
+                existingKey = aliasTarget;
+                existing = aliasVal;
+              }
+            }
+          }
+        }
+
         const merged = mergeBlockedAccount(existing, input, Date.now(), genId);
         const storeKey = existingKey ?? merged.key;
-        map[storeKey] = merged;
+        const write: Record<string, unknown> = {
+          [accountItemKey(storeKey)]: merged,
+        };
+        if (merged.xUserId && merged.xUserId !== storeKey) {
+          write[xidAliasKey(merged.xUserId)] = storeKey;
+        }
+        const storedStats = read[STATS_KEY];
+        if (isBlockedStats(storedStats)) {
+          const prevStats = existing
+            ? summarizeAccounts([existing])
+            : { accounts: 0, blocked: 0, muted: 0 };
+          const nextStats = summarizeAccounts([merged]);
+          write[STATS_KEY] = {
+            accounts: storedStats.accounts + nextStats.accounts - prevStats.accounts,
+            blocked: storedStats.blocked + nextStats.blocked - prevStats.blocked,
+            muted: storedStats.muted + nextStats.muted - prevStats.muted,
+          };
+        }
 
         const lastAction = merged.actions[merged.actions.length - 1];
-        const write: Record<string, unknown> = { [ACCOUNTS_KEY]: map };
         if (lastAction) {
           const item: OutboxItem = {
             accountKey: storeKey,
@@ -254,13 +354,29 @@ export function createBlockedStore(): BlockedStore {
     },
 
     async list() {
-      const map = await loadMap();
-      return Object.values(map);
+      await ensureMigrated();
+      const raw = await storageGetByPrefix(ACCOUNT_ITEM_PREFIX, [STATS_KEY]);
+      const accounts: BlockedAccount[] = [];
+      for (const [key, value] of Object.entries(raw)) {
+        if (key.startsWith(ACCOUNT_ITEM_PREFIX) && isBlockedAccount(value)) {
+          accounts.push(value);
+        }
+      }
+      const computed = summarizeAccounts(accounts);
+      const storedStats = raw[STATS_KEY];
+      if (!isBlockedStats(storedStats) || !sameStats(storedStats, computed)) {
+        await storageSet({ [STATS_KEY]: computed });
+      }
+      return accounts;
     },
 
     async stats() {
-      const map = await loadMap();
-      return summarizeAccounts(Object.values(map));
+      await ensureMigrated();
+      const stored = await readKey<unknown>(STATS_KEY);
+      if (isBlockedStats(stored)) return stored;
+      const computed = summarizeAccounts(Object.values(await readAccountsMap()));
+      await storageSet({ [STATS_KEY]: computed });
+      return computed;
     },
 
     async pending() {
@@ -288,7 +404,8 @@ export function createBlockedStore(): BlockedStore {
     mergeRemote(remote) {
       if (remote.length === 0) return Promise.resolve();
       return enqueueMutation(async () => {
-        const map = await loadMap();
+        await ensureMigrated();
+        const map = await readAccountsMap();
         const keyByXUserId = new Map<string, string>();
         const keyByUnknownHandle = new Map<string, string>();
         for (const [candidate, account] of Object.entries(map)) {
@@ -302,7 +419,7 @@ export function createBlockedStore(): BlockedStore {
             }
           }
         }
-        let changed = false;
+        const dirty = new Map<string, BlockedAccount>();
 
         for (const row of remote) {
           const key = accountKeyFor({ xUserId: row.xUserId, handle: row.handle });
@@ -330,6 +447,7 @@ export function createBlockedStore(): BlockedStore {
               actions: [],
             };
             map[key] = created;
+            dirty.set(key, created);
             if (created.xUserId && !keyByXUserId.has(created.xUserId)) {
               keyByXUserId.set(created.xUserId, key);
             }
@@ -339,7 +457,6 @@ export function createBlockedStore(): BlockedStore {
                 keyByUnknownHandle.set(handleKey, key);
               }
             }
-            changed = true;
             continue;
           }
 
@@ -349,6 +466,7 @@ export function createBlockedStore(): BlockedStore {
           const next = foldAccountSnapshot(local, row);
           if (sameRollup(local, next)) continue;
           map[localKey] = next;
+          dirty.set(localKey, next);
           if (next.xUserId && !keyByXUserId.has(next.xUserId)) {
             keyByXUserId.set(next.xUserId, localKey);
           }
@@ -358,10 +476,19 @@ export function createBlockedStore(): BlockedStore {
               keyByUnknownHandle.delete(handleKey);
             }
           }
-          changed = true;
         }
 
-        if (changed) await storageSet({ [ACCOUNTS_KEY]: map });
+        if (dirty.size === 0) return;
+        const write: Record<string, unknown> = {
+          [STATS_KEY]: summarizeAccounts(Object.values(map)),
+        };
+        for (const [storeKey, account] of dirty) {
+          write[accountItemKey(storeKey)] = account;
+          if (account.xUserId && account.xUserId !== storeKey) {
+            write[xidAliasKey(account.xUserId)] = storeKey;
+          }
+        }
+        await storageSet(write);
       });
     },
 
@@ -374,10 +501,9 @@ export function createBlockedStore(): BlockedStore {
         changes: Record<string, chrome.storage.StorageChange>,
         areaName: string,
       ) => {
-        const change = changes[ACCOUNTS_KEY];
-        if (areaName !== "local" || !change) return;
-        const accounts = isAccountMap(change.newValue) ? Object.values(change.newValue) : [];
-        callback(summarizeAccounts(accounts));
+        const change = changes[STATS_KEY];
+        if (areaName !== "local" || !change || !isBlockedStats(change.newValue)) return;
+        callback(change.newValue);
       };
       onChanged.addListener(listener);
       return () => onChanged.removeListener(listener);

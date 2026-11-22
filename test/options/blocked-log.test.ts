@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import type { BlockAction, BlockedAccount } from "../../packages/storage/blocked-merge.ts";
-import type { OutboxItem } from "../../packages/storage/blocked-store.ts";
+import { accountItemKey, type OutboxItem } from "../../packages/storage/blocked-store.ts";
 import {
   BLOCKED_LOG_SEARCH_DEBOUNCE_MS,
   computeSyncStatus,
@@ -129,9 +129,8 @@ function seedAccounts(
   n: number,
   overrides: (i: number) => Partial<BlockedAccount> = () => ({}),
 ): void {
-  const map: Record<string, BlockedAccount> = {};
   for (let i = 0; i < n; i++) {
-    map[String(i)] = mkAccount({
+    storageFake.data[accountItemKey(String(i))] = mkAccount({
       key: String(i),
       handle: `user_${i}`,
       lastActionAt: 1000 + i,
@@ -139,7 +138,6 @@ function seedAccounts(
       ...overrides(i),
     });
   }
-  storageFake.data["blockedAccounts"] = map;
 }
 
 function rowsOnScreen(): HTMLElement[] {
@@ -255,23 +253,20 @@ describe("Blocked log pane", () => {
   });
 
   test("OBL-12b source chips filter to Auto/Manual, and an auto-blocked row carries the Auto tag", async () => {
-    const map: Record<string, BlockedAccount> = {
-      "0": mkAccount({
-        key: "0",
-        handle: "auto_caught",
-        lastActionAt: 1,
-        blockCount: 1,
-        actions: [mkAction({ kind: "block", source: "auto" })],
-      }),
-      "1": mkAccount({
-        key: "1",
-        handle: "manual_caught",
-        lastActionAt: 2,
-        blockCount: 1,
-        actions: [mkAction({ kind: "block", source: "reply-bar" })],
-      }),
-    };
-    storageFake.data["blockedAccounts"] = map;
+    storageFake.data[accountItemKey("0")] = mkAccount({
+      key: "0",
+      handle: "auto_caught",
+      lastActionAt: 1,
+      blockCount: 1,
+      actions: [mkAction({ kind: "block", source: "auto" })],
+    });
+    storageFake.data[accountItemKey("1")] = mkAccount({
+      key: "1",
+      handle: "manual_caught",
+      lastActionAt: 2,
+      blockCount: 1,
+      actions: [mkAction({ kind: "block", source: "reply-bar" })],
+    });
     await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
 
     function chip(group: string, label: string): HTMLButtonElement {

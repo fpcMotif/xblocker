@@ -13,7 +13,12 @@ import {
   type BlockedStats,
   type RemoteAccountSnapshot,
 } from "../blocked-merge.ts";
-import { createBlockedStore, type RemoteAccount } from "../blocked-store.ts";
+import {
+  accountItemKey,
+  createBlockedStore,
+  xidAliasKey,
+  type RemoteAccount,
+} from "../blocked-store.ts";
 import { outboxItemToRecordArgs, type RecordActionArgs } from "../../sync/cloud-wire.ts";
 import { settleMicrotasks } from "../../../test/helpers/timers.ts";
 import { storageFake } from "../../../test/setup.ts";
@@ -571,26 +576,10 @@ describe("BlockedStore (through chrome.storage.local)", () => {
     await store.record({ handle: "spammer", kind: "block", source: "reply-bar", xUserId: "111" });
     await store.record({ handle: "spammer", kind: "mute", source: "reply-bar", xUserId: "111" });
 
-    const account = await store.get("111");
+    const list = await store.list();
+    const account = list.find((entry) => entry.key === "111");
     expect(account?.blockCount).toBe(1);
     expect(account?.muteCount).toBe(1);
-  });
-
-  test("BS-14 hasActiveHandle finds a blocked account by screen name", async () => {
-    const store = createBlockedStore();
-    await store.record({ handle: "Spammer", kind: "block", source: "reply-bar", xUserId: "111" });
-
-    expect(await store.hasActiveHandle("spammer")).toBe(true);
-    expect(await store.hasActiveHandle("@SPAMMER")).toBe(true);
-    expect(await store.hasActiveHandle("someoneelse")).toBe(false);
-  });
-
-  test("BS-15 hasActiveHandle ignores unblocked accounts", async () => {
-    const store = createBlockedStore();
-    await store.record({ handle: "spammer", kind: "block", source: "reply-bar", xUserId: "111" });
-    await store.record({ handle: "spammer", kind: "unblock", source: "popup", xUserId: "111" });
-
-    expect(await store.hasActiveHandle("spammer")).toBe(false);
   });
 
   test("BS-16 stats reflect recorded blocks and mutes", async () => {
@@ -674,21 +663,13 @@ describe("BlockedStore (through chrome.storage.local)", () => {
 
     const list = await store.list();
     expect(list).toHaveLength(2);
-    const remote = await store.get("2");
+    const remote = list.find((entry) => entry.key === "2");
     expect(remote?.blockCount).toBe(3);
     expect(remote?.handle).toBe("remote");
   });
 });
 
 describe("BlockedStore edge cases", () => {
-  test("BS-19 has() reports membership by key", async () => {
-    const store = createBlockedStore();
-    await store.record({ handle: "spammer", kind: "block", source: "reply-bar", xUserId: "111" });
-
-    expect(await store.has("111")).toBe(true);
-    expect(await store.has("999")).toBe(false);
-  });
-
   test("BS-20 generates a non-crypto id when crypto.randomUUID is unavailable", async () => {
     const store = createBlockedStore();
     const originalCrypto = globalThis.crypto;
@@ -735,7 +716,8 @@ describe("BlockedStore edge cases", () => {
       },
     ]);
 
-    const account = await store.get("1");
+    const list = await store.list();
+    const account = list.find((entry) => entry.key === "1");
     expect(account?.blockCount).toBe(5);
     expect(account?.muteCount).toBe(2);
     expect(account?.handle).toBe("renamed"); // remote row is newer, so its handle wins
@@ -767,7 +749,7 @@ describe("BlockedStore edge cases", () => {
     expect(list[0]?.blockCount).toBe(9);
   });
 
-  test("BS-25 onChange forwards local blockedAccounts changes to the subscriber", () => {
+  test("BS-25 onChange forwards valid local blockedStats changes and ignores others", () => {
     const store = createBlockedStore();
     const listeners: Array<(c: Record<string, { newValue?: unknown }>, area: string) => void> = [];
     const fakeOnChanged = {
@@ -787,34 +769,24 @@ describe("BlockedStore edge cases", () => {
       const seen: BlockedStats[] = [];
       const unsubscribe = store.onChange((stats) => seen.push(stats));
 
-      const map = {
-        "1": {
-          key: "1",
-          handle: "spammer",
-          idUnknown: false,
-          xUserId: "1",
-          firstActionAt: 1,
-          lastActionAt: 1,
-          blockCount: 1,
-          muteCount: 0,
-          status: "active",
-          actions: [],
-        },
-      };
+      const stats = { accounts: 1, blocked: 1, muted: 0 };
       const fire = (changes: Record<string, { newValue?: unknown }>, area: string) => {
         for (const listener of listeners) listener(changes, area);
       };
       // A change in another storage area is ignored.
-      fire({ blockedAccounts: { newValue: map } }, "sync");
-      // A non-object payload summarizes to an empty set.
-      fire({ blockedAccounts: { newValue: 42 } }, "local");
-      // A real local map is summarized and forwarded.
-      fire({ blockedAccounts: { newValue: map } }, "local");
+      fire({ blockedStats: { newValue: stats } }, "sync");
+      fire({ blockedStats: { newValue: 42 } }, "local");
+      fire(
+        {
+          [accountItemKey("1")]: {
+            newValue: mkAccount({ key: "1", status: "active", blockCount: 1, muteCount: 0 }),
+          },
+        },
+        "local",
+      );
+      fire({ blockedStats: { newValue: stats } }, "local");
 
-      expect(seen).toEqual([
-        { accounts: 0, blocked: 0, muted: 0 },
-        { accounts: 1, blocked: 1, muted: 0 },
-      ]);
+      expect(seen).toEqual([stats]);
 
       unsubscribe();
       expect(listeners).toHaveLength(0);
@@ -861,19 +833,17 @@ describe("cloud round-trip parity", () => {
 
   test("BS-37 mergeRemote skips storage write when remote rows match local state", async () => {
     const store = createBlockedStore();
-    storageFake.data["blockedAccounts"] = {
-      "1": mkAccount({
-        key: "1",
-        xUserId: "1",
-        handle: "spammer",
-        idUnknown: false,
-        firstActionAt: 10,
-        lastActionAt: 20,
-        blockCount: 2,
-        muteCount: 1,
-        status: "active",
-      }),
-    };
+    storageFake.data[accountItemKey("1")] = mkAccount({
+      key: "1",
+      xUserId: "1",
+      handle: "spammer",
+      idUnknown: false,
+      firstActionAt: 10,
+      lastActionAt: 20,
+      blockCount: 2,
+      muteCount: 1,
+      status: "active",
+    });
 
     let setCalls = 0;
     const originalSet = chrome.storage.local.set;
@@ -910,19 +880,17 @@ describe("cloud round-trip parity", () => {
 
   test("BS-38 mergeRemote writes once when a remote row changes a field", async () => {
     const store = createBlockedStore();
-    storageFake.data["blockedAccounts"] = {
-      "1": mkAccount({
-        key: "1",
-        xUserId: "1",
-        handle: "spammer",
-        idUnknown: false,
-        firstActionAt: 10,
-        lastActionAt: 20,
-        blockCount: 2,
-        muteCount: 0,
-        status: "active",
-      }),
-    };
+    storageFake.data[accountItemKey("1")] = mkAccount({
+      key: "1",
+      xUserId: "1",
+      handle: "spammer",
+      idUnknown: false,
+      firstActionAt: 10,
+      lastActionAt: 20,
+      blockCount: 2,
+      muteCount: 0,
+      status: "active",
+    });
 
     let setCalls = 0;
     const originalSet = chrome.storage.local.set;
@@ -952,7 +920,7 @@ describe("cloud round-trip parity", () => {
         },
       ]);
       expect(setCalls).toBe(1);
-      expect((await store.get("1"))?.blockCount).toBe(5);
+      expect(storageFake.data[accountItemKey("1")]).toMatchObject({ blockCount: 5 });
     } finally {
       chrome.storage.local.set = originalSet;
     }
@@ -960,30 +928,28 @@ describe("cloud round-trip parity", () => {
 
   test("BS-39 mergeRemote folds the first matching local account by xUserId", async () => {
     const store = createBlockedStore();
-    storageFake.data["blockedAccounts"] = {
-      first_alias: mkAccount({
-        key: "first_alias",
-        xUserId: "99",
-        handle: "one",
-        idUnknown: false,
-        firstActionAt: 1,
-        lastActionAt: 2,
-        blockCount: 1,
-        muteCount: 0,
-        status: "active",
-      }),
-      second_alias: mkAccount({
-        key: "second_alias",
-        xUserId: "99",
-        handle: "two",
-        idUnknown: false,
-        firstActionAt: 1,
-        lastActionAt: 2,
-        blockCount: 1,
-        muteCount: 0,
-        status: "active",
-      }),
-    };
+    storageFake.data[accountItemKey("first_alias")] = mkAccount({
+      key: "first_alias",
+      xUserId: "99",
+      handle: "one",
+      idUnknown: false,
+      firstActionAt: 1,
+      lastActionAt: 2,
+      blockCount: 1,
+      muteCount: 0,
+      status: "active",
+    });
+    storageFake.data[accountItemKey("second_alias")] = mkAccount({
+      key: "second_alias",
+      xUserId: "99",
+      handle: "two",
+      idUnknown: false,
+      firstActionAt: 1,
+      lastActionAt: 2,
+      blockCount: 1,
+      muteCount: 0,
+      status: "active",
+    });
 
     await store.mergeRemote([
       {
@@ -998,34 +964,33 @@ describe("cloud round-trip parity", () => {
       },
     ]);
 
-    expect((await store.get("first_alias"))?.blockCount).toBe(4);
-    expect((await store.get("second_alias"))?.blockCount).toBe(1);
+    expect(storageFake.data[accountItemKey("first_alias")]).toMatchObject({ blockCount: 4 });
+    expect(storageFake.data[accountItemKey("second_alias")]).toMatchObject({ blockCount: 1 });
+    expect(storageFake.data[xidAliasKey("99")]).toBe("first_alias");
   });
 
   test("BS-40 mergeRemote folds the first matching idUnknown account by handle", async () => {
     const store = createBlockedStore();
-    storageFake.data["blockedAccounts"] = {
-      first_unknown: mkAccount({
-        key: "first_unknown",
-        handle: "GhostUser",
-        idUnknown: true,
-        firstActionAt: 1,
-        lastActionAt: 2,
-        blockCount: 1,
-        muteCount: 0,
-        status: "active",
-      }),
-      second_unknown: mkAccount({
-        key: "second_unknown",
-        handle: "ghostuser",
-        idUnknown: true,
-        firstActionAt: 1,
-        lastActionAt: 2,
-        blockCount: 1,
-        muteCount: 0,
-        status: "active",
-      }),
-    };
+    storageFake.data[accountItemKey("first_unknown")] = mkAccount({
+      key: "first_unknown",
+      handle: "GhostUser",
+      idUnknown: true,
+      firstActionAt: 1,
+      lastActionAt: 2,
+      blockCount: 1,
+      muteCount: 0,
+      status: "active",
+    });
+    storageFake.data[accountItemKey("second_unknown")] = mkAccount({
+      key: "second_unknown",
+      handle: "ghostuser",
+      idUnknown: true,
+      firstActionAt: 1,
+      lastActionAt: 2,
+      blockCount: 1,
+      muteCount: 0,
+      status: "active",
+    });
 
     await store.mergeRemote([
       {
@@ -1040,9 +1005,12 @@ describe("cloud round-trip parity", () => {
       },
     ]);
 
-    expect((await store.get("first_unknown"))?.blockCount).toBe(3);
-    expect((await store.get("first_unknown"))?.xUserId).toBe("777");
-    expect((await store.get("second_unknown"))?.blockCount).toBe(1);
+    expect(storageFake.data[accountItemKey("first_unknown")]).toMatchObject({
+      blockCount: 3,
+      xUserId: "777",
+    });
+    expect(storageFake.data[accountItemKey("second_unknown")]).toMatchObject({ blockCount: 1 });
+    expect(storageFake.data[xidAliasKey("777")]).toBe("first_unknown");
   });
 
   test("BS-41 mergeRemote finds an account inserted earlier in the same pull", async () => {
@@ -1385,9 +1353,9 @@ describe("BlockedStore serialized mutations (XB-BUG-08 family)", () => {
 
     const account = await recovering;
     expect(account.key).toBe("2");
-    expect(await store.has("2")).toBe(true);
+    expect(storageFake.data[accountItemKey("2")]).toBeDefined();
     // The failed mutation wrote nothing; only the recovering account persists.
-    expect(await store.has("1")).toBe(false);
+    expect(storageFake.data[accountItemKey("1")]).toBeUndefined();
   });
 
   test("BS-35 serializes a record() against a concurrent mergeRemote() with no lost update", async () => {
@@ -1504,5 +1472,242 @@ describe("BlockedStore across JS contexts", () => {
     } finally {
       storageFake.reset();
     }
+  });
+});
+
+describe("BlockedStore per-account layout and migration", () => {
+  test("BS-51 migrates legacy blockedAccounts map into per-account keys, aliases, and stats", async () => {
+    storageFake.data["blockedAccounts"] = {
+      "1": mkAccount({
+        key: "1",
+        xUserId: "1",
+        handle: "a",
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      }),
+      "2": mkAccount({
+        key: "2",
+        xUserId: "2",
+        handle: "b",
+        blockCount: 0,
+        muteCount: 1,
+        status: "active",
+      }),
+      "@ghost": mkAccount({
+        key: "@ghost",
+        xUserId: "99",
+        handle: "ghost",
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      }),
+    };
+
+    const store = createBlockedStore();
+    const list = await store.list();
+    expect(list).toHaveLength(3);
+    expect("blockedAccounts" in storageFake.data).toBe(false);
+    expect(storageFake.data[accountItemKey("1")]).toMatchObject({ handle: "a" });
+    expect(storageFake.data[accountItemKey("2")]).toMatchObject({ handle: "b" });
+    expect(storageFake.data[accountItemKey("@ghost")]).toMatchObject({ handle: "ghost" });
+    expect(storageFake.data[xidAliasKey("99")]).toBe("@ghost");
+    expect(storageFake.data["blockedStats"]).toEqual({ accounts: 3, blocked: 2, muted: 1 });
+  });
+
+  test("BS-52 migration runs at most once per store and writes nothing without legacy data", async () => {
+    const store = createBlockedStore();
+    const setBefore = storageFake.setCalls.length;
+    expect(await store.list()).toEqual([]);
+    expect(storageFake.setCalls.slice(setBefore)).toEqual([
+      { blockedStats: { accounts: 0, blocked: 0, muted: 0 } },
+    ]);
+
+    const getBefore = storageFake.getCalls.length;
+    await store.list();
+    expect(storageFake.getCalls.slice(getBefore).some((call) => call === "blockedAccounts")).toBe(
+      false,
+    );
+  });
+
+  test("BS-53 migration preserves newer per-account records over legacy entries", async () => {
+    storageFake.data[accountItemKey("1")] = mkAccount({
+      key: "1",
+      xUserId: "1",
+      handle: "newer",
+      blockCount: 5,
+      muteCount: 0,
+      status: "active",
+    });
+    storageFake.data["blockedAccounts"] = {
+      "1": mkAccount({
+        key: "1",
+        xUserId: "1",
+        handle: "stale",
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      }),
+      "2": mkAccount({
+        key: "2",
+        xUserId: "2",
+        handle: "second",
+        blockCount: 0,
+        muteCount: 1,
+        status: "active",
+      }),
+    };
+
+    const store = createBlockedStore();
+    const list = await store.list();
+    expect(list).toHaveLength(2);
+    expect(storageFake.data[accountItemKey("1")]).toMatchObject({ handle: "newer", blockCount: 5 });
+    expect(storageFake.data[accountItemKey("2")]).toMatchObject({ handle: "second" });
+    expect(storageFake.data["blockedStats"]).toEqual({ accounts: 2, blocked: 1, muted: 1 });
+  });
+
+  test("BS-54 failed legacy read rejects and retries on the next call", async () => {
+    storageFake.data["blockedAccounts"] = {
+      "1": mkAccount({
+        key: "1",
+        xUserId: "1",
+        handle: "a",
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      }),
+    };
+    const store = createBlockedStore();
+    storageFake.failNextGet = true;
+
+    await expect(store.list()).rejects.toThrow(/blockedAccounts/);
+    const list = await store.list();
+    expect(list).toHaveLength(1);
+    expect("blockedAccounts" in storageFake.data).toBe(false);
+  });
+
+  test("BS-55 record writes 3 keys for a new account with stored stats, and omits stats when uninitialized", async () => {
+    const store = createBlockedStore();
+    await store.record({ handle: "noStatsYet", kind: "block", source: "reply-bar", xUserId: "10" });
+    expect(Object.keys(storageFake.setCalls[storageFake.setCalls.length - 1]!).toSorted()).toEqual([
+      accountItemKey("10"),
+      expect.stringMatching(/^blockedOutbox:/),
+    ]);
+    expect(await store.stats()).toEqual({ accounts: 1, blocked: 1, muted: 0 });
+
+    await store.record({ handle: "withStats", kind: "block", source: "reply-bar", xUserId: "11" });
+    expect(Object.keys(storageFake.setCalls[storageFake.setCalls.length - 1]!).toSorted()).toEqual([
+      accountItemKey("11"),
+      expect.stringMatching(/^blockedOutbox:/),
+      "blockedStats",
+    ]);
+    expect(await store.stats()).toEqual({ accounts: 2, blocked: 2, muted: 0 });
+  });
+
+  test("BS-56 record with 1000 accounts never reads all keys or other accounts", async () => {
+    const store = createBlockedStore();
+    await store.stats();
+    for (let i = 0; i < 1000; i++) {
+      storageFake.data[accountItemKey(String(i))] = mkAccount({
+        key: String(i),
+        xUserId: String(i),
+        handle: `u${i}`,
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      });
+    }
+
+    const before = storageFake.getCalls.length;
+    await store.record({ handle: "target", kind: "block", source: "reply-bar", xUserId: "500" });
+    const calls = storageFake.getCalls.slice(before);
+    expect(calls).not.toContain(null);
+    expect(calls).toEqual([
+      [accountItemKey("500"), "blockedStats", accountItemKey("@target"), xidAliasKey("500")],
+    ]);
+  });
+
+  test("BS-57 handle-first record resolves via alias after learning xUserId and handle changes", async () => {
+    const store = createBlockedStore();
+    await store.stats();
+    await store.record({ handle: "ghost", kind: "block", source: "reply-bar" });
+    await store.record({ handle: "ghost", kind: "block", source: "reply-bar", xUserId: "42" });
+    expect(storageFake.data[xidAliasKey("42")]).toBe("@ghost");
+
+    await store.record({ handle: "ghost_renamed", kind: "mute", source: "popup", xUserId: "42" });
+    const list = await store.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]?.key).toBe("@ghost");
+    expect(list[0]?.handle).toBe("ghost_renamed");
+    expect(list[0]?.blockCount).toBe(2);
+    expect(list[0]?.muteCount).toBe(1);
+    expect(await store.stats()).toEqual({ accounts: 1, blocked: 1, muted: 1 });
+  });
+
+  test("BS-58 stats reads only blockedStats when present and list repairs drifted counters", async () => {
+    const store = createBlockedStore();
+    storageFake.data[accountItemKey("1")] = mkAccount({
+      key: "1",
+      xUserId: "1",
+      handle: "a",
+      blockCount: 1,
+      muteCount: 0,
+      status: "active",
+    });
+    storageFake.data["blockedStats"] = { accounts: 99, blocked: 99, muted: 99 };
+
+    const before = storageFake.getCalls.length;
+    expect(await store.stats()).toEqual({ accounts: 99, blocked: 99, muted: 99 });
+    expect(storageFake.getCalls.slice(before)).toEqual(["blockedAccounts", "blockedStats"]);
+
+    await store.list();
+    expect(storageFake.data["blockedStats"]).toEqual({ accounts: 1, blocked: 1, muted: 0 });
+  });
+
+  test("BS-59 mergeRemote over 100 accounts writes only changed account keys and stats", async () => {
+    const store = createBlockedStore();
+    await store.stats();
+    const remote: RemoteAccount[] = [];
+    for (let i = 0; i < 100; i++) {
+      const id = String(i);
+      storageFake.data[accountItemKey(id)] = mkAccount({
+        key: id,
+        xUserId: id,
+        handle: `user${i}`,
+        idUnknown: false,
+        firstActionAt: 1,
+        lastActionAt: 10,
+        blockCount: 1,
+        muteCount: 0,
+        status: "active",
+      });
+      remote.push({
+        xUserId: id,
+        handle: `user${i}`,
+        idUnknown: false,
+        firstActionAt: 1,
+        lastActionAt: i === 50 ? 20 : 10,
+        blockCount: i === 50 ? 2 : 1,
+        muteCount: 0,
+        status: "active",
+      });
+    }
+
+    const before = storageFake.setCalls.length;
+    await store.mergeRemote(remote);
+    const writes = storageFake.setCalls.slice(before);
+    expect(writes).toHaveLength(1);
+    expect(Object.keys(writes[0]!).toSorted()).toEqual([accountItemKey("50"), "blockedStats"]);
+    expect(writes[0]!["blockedStats"]).toEqual({ accounts: 100, blocked: 100, muted: 0 });
+  });
+
+  test("BS-60 record rejects cleanly when multi-key readKeys fails after migration", async () => {
+    const store = createBlockedStore();
+    await store.stats();
+    storageFake.failNextGet = true;
+
+    await expect(
+      store.record({ handle: "fail", kind: "block", source: "reply-bar", xUserId: "1" }),
+    ).rejects.toThrow(/chrome\.storage\.local read/);
   });
 });

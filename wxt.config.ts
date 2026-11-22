@@ -49,7 +49,7 @@ export default defineConfig({
     name: "X Blocker",
     description: "Analyzes and filters content on X.com based on configured topics",
     version: "1.0.0",
-    permissions: ["storage", "alarms"],
+    permissions: ["storage", "unlimitedStorage", "alarms"],
     host_permissions: [
       "https://x.com/*",
       "https://api.x.com/*",
