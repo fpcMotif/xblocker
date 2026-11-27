@@ -4,11 +4,11 @@
 // settings page); it only ever observes the stored `cloudBackup` flag and offers the one
 // action that is actually available for the state it finds.
 //
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import type { RemoteAccount } from "../../packages/storage/blocked-store.ts";
 import type { CloudAdapter } from "../../packages/sync/sync-engine.ts";
-import { renderPopup } from "../../entrypoints/popup/main.ts";
+import { renderPopup, unmountPopup } from "../../entrypoints/popup/main.ts";
 import { resetTestEnvironment, storageFake } from "../setup.ts";
 
 type OutboxLike = { action: { actionId: string } };
@@ -104,6 +104,10 @@ describe("popup cloud sync row", () => {
     autoGateLoadAdapterCalls = 0;
   });
 
+  afterEach(async () => {
+    await unmountPopup(document.body);
+  });
+
   test("PU-CB-01 backup on with a queued outbox auto-syncs on open, draining the outbox", async () => {
     storageFake.data["cloudBackup"] = true;
     storageFake.data["blockedOutbox"] = [outboxItem("a1")];
@@ -138,6 +142,7 @@ describe("popup cloud sync row", () => {
     expect(unconfiguredNote()).toBeNull();
 
     turnOnLink()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await flush();
 
     expect(opened).toBe(1);
     expect(calls.push).toBe(0);
@@ -277,19 +282,13 @@ describe("popup cloud sync row", () => {
           });
 
     syncButton()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-
-    // setState("syncing") runs synchronously before the adapter's first await (module
-    // loading is itself async), so the telltale + button already reflect the busy
-    // state before any microtask has a chance to run.
+    await flush();
     expect(telltaleState()).toBe("syncing");
     expect(syncTitle()).toBe("Backup on");
     expect(syncDetail()).toBe("Syncing…");
     expect(syncButton()!.disabled).toBe(true);
     expect(syncButton()!.textContent).toContain("Syncing…");
 
-    // Let the chain (adapter load -> outbox read -> adapter.pull()) advance up to the
-    // point where it's actually blocked on our deferred pull promise.
-    await flush();
     resolvePull?.([]);
     await flush();
 
@@ -340,13 +339,6 @@ describe("popup cloud sync row", () => {
     await renderPopup(document.body, cloudOptions());
 
     syncButton()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-
-    // setState("syncing") runs synchronously in the click handler, same as PU-CB-09.
-    expect(telltaleState()).toBe("syncing");
-
-    // Let the mount IIFE run to completion: dynamic import -> isCloudConfigured ->
-    // blockedStore.pending()/getSyncMeta() -> shouldAutoSync() false -> its idle
-    // branch. The manual sync (blocked on our controlled pull) is still mid-flight.
     await flush();
 
     expect(telltaleState()).toBe("syncing");

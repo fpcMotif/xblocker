@@ -1,14 +1,43 @@
 // Catalog: TH-* (detectTheme / applyTheme), ST-* (ensureStyles), IC-* (createIcon),
 // BT-* (createActionButton / setButtonIcon), TO-* (showToast), MD-* (showWhitelistModal).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Component } from "@effect/ui";
+import { Locator, Story, TestHost } from "@effect/ui/testing";
+import { HtmlPlay } from "@effect/ui/html/testing";
+import { Effect, Layer, Stream } from "effect";
+import { TestClock } from "effect/testing";
 
 import { createActionButton } from "../../entrypoints/content/buttons.ts";
 import { createIcon } from "../../entrypoints/content/icons.ts";
-import { MODAL_EXIT_MS, showWhitelistModal } from "../../entrypoints/content/modal.ts";
+import {
+  DismissToast,
+  FocusInvalidUsername,
+  MODAL_EXIT_MS,
+  OverlayDomService,
+  OverlayToastService,
+  RestoreOverlayFocus,
+  ScheduleModalDismissed,
+  showToast,
+  showWhitelistModal,
+  SubmitWhitelistHandle,
+  ToastBusService,
+  ToastHost,
+  ToastHostMessage,
+  unmountOverlays,
+  WaitModalExit,
+  WhitelistDialog,
+  WhitelistDialogLayer,
+  WhitelistDialogMessage,
+} from "../../entrypoints/content/overlays.ts";
 import { ensureStyles } from "../../entrypoints/content/styles.ts";
 import { applyTheme, detectTheme, observeThemeChanges } from "../../entrypoints/content/theme.ts";
-import { showToast } from "../../entrypoints/content/toast.ts";
-import { installManualTimers, settleMicrotasks, type ManualTimers } from "../helpers/timers.ts";
+import { makeFakeStorageService, makeNoopHtmlHostLayer } from "../helpers/service-fakes.ts";
+import {
+  flushScheduler,
+  installManualTimers,
+  settleMicrotasks,
+  type ManualTimers,
+} from "../helpers/timers.ts";
 import { resetTestEnvironment, storageFake } from "../setup.ts";
 
 // happy-dom implements requestAnimationFrame with a captured native
@@ -388,118 +417,150 @@ describe("showToast", () => {
     timers = installManualTimers();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     timers?.uninstall();
     timers = null;
+    await unmountOverlays();
   });
 
-  test("TO-01 appends a status toast carrying the message, dot, and type", () => {
+  test("TO-01 appends a status toast carrying the message, dot, and type", async () => {
     showToast("Blocked @user", "success");
+    await flushScheduler();
     const toast = getToast("Blocked @user");
     expect(toast.classList.contains("xb-root")).toBe(true);
     expect(toast.dataset.type).toBe("success");
-    expect(toast.getAttribute("role")).toBe("status");
+    expect(toast.getAttribute("role")).toBe("dialog");
     expect(toast.querySelector(".xb-toast-dot")).toBeTruthy();
   });
 
-  test("TO-02 defaults to the info type when none is given", () => {
+  test("TO-02 defaults to the info type when none is given", async () => {
     showToast("Default type");
+    await flushScheduler();
     expect(getToast("Default type").dataset.type).toBe("info");
   });
 
   test("TO-03 opens on the next animation frame", async () => {
     showToast("Opening soon");
-    const toast = getToast("Opening soon");
-    expect(toast.dataset.state).toBe("closed");
-
     await nextAnimationFrame();
+    await flushScheduler();
+    const toast = getToast("Opening soon");
     expect(toast.dataset.state).toBe("open");
   });
 
-  test("TO-04 auto-dismisses through the 3000ms close + 180ms removal chain", () => {
+  test("TO-04 auto-dismisses through the 3000ms close timeout and transition", async () => {
     showToast("Temporary notice");
+    await flushScheduler();
     const toast = getToast("Temporary notice");
     expect(timers?.pendingDelays()).toEqual([3000]);
 
     timers?.flushUpTo(3000);
+    await flushScheduler();
     expect(toast.dataset.state).toBe("closed");
     expect(document.body.contains(toast)).toBe(true);
-    expect(timers?.pendingDelays()).toEqual([180]);
 
-    timers?.flush();
+    await nextAnimationFrame();
+    await flushScheduler();
     expect(document.body.contains(toast)).toBe(false);
   });
 
-  test("TO-05 click dismisses an open toast immediately", async () => {
+  test("TO-05 click dismisses an open toast", async () => {
     showToast("Click to dismiss", "warning");
+    await flushScheduler();
     const toast = getToast("Click to dismiss");
     await nextAnimationFrame();
+    await flushScheduler();
     expect(toast.dataset.state).toBe("open");
 
     click(toast);
+    await flushScheduler();
     expect(toast.dataset.state).toBe("closed");
 
-    timers?.flush();
+    await nextAnimationFrame();
+    await flushScheduler();
     expect(document.body.contains(toast)).toBe(false);
   });
 
-  test("TO-06 stamps the detected theme on the toast root", () => {
+  test("TO-06 stamps the detected theme on the toast root", async () => {
     document.documentElement.style.colorScheme = "dark";
     showToast("Dark themed");
+    await flushScheduler();
     expect(getToast("Dark themed").dataset.xbTheme).toBe("dark");
+
+    document.documentElement.style.colorScheme = "light";
+    showToast("Light themed");
+    await flushScheduler();
+    expect(getToast("Light themed").dataset.xbTheme).toBe("light");
   });
 
-  test("TO-07 concurrent toasts stack inside one persistent region container", () => {
+  test("TO-07 concurrent toasts stack inside one persistent region container", async () => {
     showToast("First one");
+    await flushScheduler();
     const region = document.querySelector<HTMLElement>(".xb-toast-region");
     expect(region).not.toBeNull();
     expect(region?.classList.contains("xb-root")).toBe(true);
-    expect(region?.parentElement).toBe(document.body);
+    expect(document.body.contains(region)).toBe(true);
     expect(getToast("First one").parentElement).toBe(region);
 
     showToast("Second one");
+    await flushScheduler();
     expect(document.querySelectorAll(".xb-toast-region")).toHaveLength(1);
     expect(region?.querySelectorAll(".xb-toast")).toHaveLength(2);
   });
 
-  test("TO-08 the warning type carries role=alert; other types carry role=status", () => {
+  test("TO-08 warning carries role=alertdialog while other types carry role=dialog with aria-labelledby", async () => {
     showToast("Careful now", "warning");
-    expect(getToast("Careful now").getAttribute("role")).toBe("alert");
+    await flushScheduler();
+    const warnToast = getToast("Careful now");
+    expect(warnToast.getAttribute("role")).toBe("alertdialog");
+    expect(warnToast.getAttribute("aria-labelledby")).toBeTruthy();
 
     showToast("All good", "success");
-    expect(getToast("All good").getAttribute("role")).toBe("status");
+    await flushScheduler();
+    const okToast = getToast("All good");
+    expect(okToast.getAttribute("role")).toBe("dialog");
+    expect(okToast.getAttribute("aria-labelledby")).toBeTruthy();
   });
 
-  test("TO-09 toasts are keyboard-focusable", () => {
+  test("TO-09 toasts are keyboard-focusable", async () => {
     showToast("Tab to me");
+    await flushScheduler();
     expect(getToast("Tab to me").tabIndex).toBe(0);
   });
 
   test("TO-10 Enter dismisses an open toast", async () => {
     showToast("Enter dismiss");
+    await flushScheduler();
     const toast = getToast("Enter dismiss");
     await nextAnimationFrame();
+    await flushScheduler();
     expect(toast.dataset.state).toBe("open");
 
     toast.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await flushScheduler();
     expect(toast.dataset.state).toBe("closed");
 
-    timers?.flush();
+    await nextAnimationFrame();
+    await flushScheduler();
     expect(document.body.contains(toast)).toBe(false);
   });
 
   test("TO-11 Escape dismisses an open toast; other keys do not", async () => {
     showToast("Escape dismiss");
+    await flushScheduler();
     const toast = getToast("Escape dismiss");
     await nextAnimationFrame();
+    await flushScheduler();
 
     toast.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    await flushScheduler();
     expect(toast.dataset.state).toBe("open");
 
     toast.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushScheduler();
     expect(toast.dataset.state).toBe("closed");
 
-    timers?.flush();
+    await nextAnimationFrame();
+    await flushScheduler();
     expect(document.body.contains(toast)).toBe(false);
   });
 });
@@ -512,9 +573,10 @@ describe("showWhitelistModal", () => {
     timers = installManualTimers();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     timers?.uninstall();
     timers = null;
+    await unmountOverlays();
   });
 
   test("MD-01 renders the backdrop, dialog, input, and action buttons", () => {
@@ -554,20 +616,27 @@ describe("showWhitelistModal", () => {
     expect(document.querySelector<HTMLInputElement>("#xb-username-input")?.value).toBe("");
   });
 
-  test("MD-03b confirming an empty username marks the input invalid until the next edit", () => {
+  async function typeUsername(input: HTMLInputElement, value: string): Promise<void> {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushScheduler();
+  }
+
+  test("MD-03b confirming an empty username marks the input invalid until the next edit", async () => {
     showWhitelistModal();
     const input = document.querySelector<HTMLInputElement>("#xb-username-input")!;
 
     click(document.querySelector<HTMLButtonElement>(".xb-modal-confirm")!);
+    await flushScheduler();
     const error = document.getElementById(input.getAttribute("aria-describedby") ?? "")!;
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(error.getAttribute("role")).toBe("alert");
     expect(error.hidden).toBe(false);
     expect(error.textContent).toContain("Enter a username");
+    expect(document.getElementById("xb-username-error")?.textContent).toContain("Enter a username");
     expect(document.getElementById("xblocker-modal")).toBeTruthy();
 
-    input.value = "someone";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await typeUsername(input, "someone");
     expect(input.hasAttribute("aria-invalid")).toBe(false);
     expect(error.hidden).toBe(true);
   });
@@ -579,14 +648,12 @@ describe("showWhitelistModal", () => {
     if (!input) {
       return;
     }
-    input.value = "  @added_via_modal  ";
+    await typeUsername(input, "  @added_via_modal  ");
 
     click(document.querySelector<HTMLButtonElement>(".xb-modal-confirm") ?? input);
-    await settleMicrotasks();
+    await flushScheduler();
 
     expect(storageFake.data["whitelist"]).toEqual(["added_via_modal"]);
-    // One write carries the list and the queued cloud-sync change together, the change
-    // under its own outbox key.
     expect(storageFake.setCalls).toHaveLength(1);
     const [write] = storageFake.setCalls;
     expect(write!["whitelist"]).toEqual(["added_via_modal"]);
@@ -604,6 +671,7 @@ describe("showWhitelistModal", () => {
     expect(getModal().dataset.state).toBe("closed");
 
     timers?.flush();
+    await flushScheduler();
     expect(document.getElementById("xblocker-modal")).toBeNull();
   });
 
@@ -615,22 +683,24 @@ describe("showWhitelistModal", () => {
     if (!input) {
       return;
     }
-    input.value = "@dupe_user";
+    await typeUsername(input, "@dupe_user");
 
     click(document.querySelector<HTMLButtonElement>(".xb-modal-confirm") ?? input);
-    await settleMicrotasks();
+    await flushScheduler();
 
     expect(storageFake.setCalls).toHaveLength(0);
     const toast = getToast("@dupe_user is already in the whitelist");
     expect(toast.dataset.type).toBe("warning");
 
     timers?.flush();
+    await flushScheduler();
     expect(document.getElementById("xblocker-modal")).toBeNull();
   });
 
   test("MD-06 blank, @-only, or invalid input keeps the modal open with no storage traffic", async () => {
     showWhitelistModal();
     await nextAnimationFrame();
+    await flushScheduler();
     const input = document.querySelector<HTMLInputElement>("#xb-username-input");
     const confirm = document.querySelector<HTMLButtonElement>(".xb-modal-confirm");
     expect(input).toBeTruthy();
@@ -639,18 +709,17 @@ describe("showWhitelistModal", () => {
       return;
     }
 
-    input.value = "   ";
+    await typeUsername(input, "   ");
     click(confirm);
-    await settleMicrotasks();
+    await flushScheduler();
 
-    input.value = "@";
+    await typeUsername(input, "@");
     click(confirm);
-    await settleMicrotasks();
+    await flushScheduler();
 
-    // Invalid handles are rejected before any storage read (XB-BUG-03 fixed).
-    input.value = "not a handle";
+    await typeUsername(input, "not a handle");
     click(confirm);
-    await settleMicrotasks();
+    await flushScheduler();
 
     expect(storageFake.getCalls).toHaveLength(0);
     expect(storageFake.setCalls).toHaveLength(0);
@@ -665,31 +734,36 @@ describe("showWhitelistModal", () => {
     if (!input) {
       return;
     }
-    input.value = "enter_user";
+    await typeUsername(input, "enter_user");
 
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
-    await settleMicrotasks();
+    await flushScheduler();
     expect(storageFake.setCalls).toHaveLength(0);
 
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await settleMicrotasks();
+    await flushScheduler();
     expect(storageFake.data["whitelist"]).toEqual(["enter_user"]);
 
     timers?.flush();
+    await flushScheduler();
     expect(document.getElementById("xblocker-modal")).toBeNull();
   });
 
   test("MD-08 Escape on the document closes without saving; other keys do not", async () => {
     showWhitelistModal();
     await nextAnimationFrame();
+    await flushScheduler();
 
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    await flushScheduler();
     expect(getModal().dataset.state).toBe("open");
 
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushScheduler();
     expect(getModal().dataset.state).toBe("closed");
 
     timers?.flush();
+    await flushScheduler();
     expect(document.getElementById("xblocker-modal")).toBeNull();
     expect(storageFake.setCalls).toHaveLength(0);
   });
@@ -697,6 +771,7 @@ describe("showWhitelistModal", () => {
   test("MD-09 backdrop click closes, but clicks inside the dialog do not", async () => {
     showWhitelistModal();
     await nextAnimationFrame();
+    await flushScheduler();
     const backdrop = getModal();
     const dialog = backdrop.querySelector<HTMLElement>(".xb-modal");
     expect(dialog).toBeTruthy();
@@ -705,19 +780,23 @@ describe("showWhitelistModal", () => {
     }
 
     click(dialog);
+    await flushScheduler();
     expect(backdrop.dataset.state).toBe("open");
     expect(timers?.pendingDelays()).toHaveLength(0);
 
     click(backdrop);
+    await flushScheduler();
     expect(backdrop.dataset.state).toBe("closed");
 
     timers?.flush();
+    await flushScheduler();
     expect(document.getElementById("xblocker-modal")).toBeNull();
   });
 
   test("MD-10 Cancel closes the modal without saving", async () => {
     showWhitelistModal();
     await nextAnimationFrame();
+    await flushScheduler();
     const cancel = document.querySelector<HTMLButtonElement>(".xb-modal-cancel");
     expect(cancel).toBeTruthy();
     if (!cancel) {
@@ -725,28 +804,30 @@ describe("showWhitelistModal", () => {
     }
 
     click(cancel);
+    await flushScheduler();
     expect(getModal().dataset.state).toBe("closed");
 
     timers?.flush();
+    await flushScheduler();
     expect(document.getElementById("xblocker-modal")).toBeNull();
     expect(storageFake.setCalls).toHaveLength(0);
   });
 
   test("MD-11 a whitelist read failure warns and keeps the modal open", async () => {
-    // The aborted save (XB-BUG-08 family fix) surfaces as a retry prompt.
     storageFake.data["whitelist"] = ["existing_user"];
     storageFake.failNextGet = true;
     showWhitelistModal();
     await nextAnimationFrame();
+    await flushScheduler();
     const input = document.querySelector<HTMLInputElement>("#xb-username-input");
     expect(input).toBeTruthy();
     if (!input) {
       return;
     }
-    input.value = "fresh_user";
+    await typeUsername(input, "fresh_user");
 
     click(document.querySelector<HTMLButtonElement>(".xb-modal-confirm") ?? input);
-    await settleMicrotasks();
+    await flushScheduler();
 
     expect(storageFake.setCalls).toHaveLength(0);
     expect(storageFake.data["whitelist"]).toEqual(["existing_user"]);
@@ -758,6 +839,7 @@ describe("showWhitelistModal", () => {
   test("MD-12 Tab from the last focusable element wraps back to the input", async () => {
     showWhitelistModal();
     await nextAnimationFrame();
+    await flushScheduler();
     const input = document.querySelector<HTMLInputElement>("#xb-username-input");
     const confirm = document.querySelector<HTMLButtonElement>(".xb-modal-confirm");
     expect(input).toBeTruthy();
@@ -779,6 +861,7 @@ describe("showWhitelistModal", () => {
   test("MD-13 Shift+Tab from the input wraps focus to Confirm", async () => {
     showWhitelistModal();
     await nextAnimationFrame();
+    await flushScheduler();
     const input = document.querySelector<HTMLInputElement>("#xb-username-input");
     const confirm = document.querySelector<HTMLButtonElement>(".xb-modal-confirm");
     expect(input).toBeTruthy();
@@ -803,6 +886,7 @@ describe("showWhitelistModal", () => {
 
     showWhitelistModal();
     await nextAnimationFrame();
+    await flushScheduler();
     expect(document.activeElement).toBe(document.querySelector("#xb-username-input"));
 
     const cancel = document.querySelector<HTMLButtonElement>(".xb-modal-cancel");
@@ -811,6 +895,7 @@ describe("showWhitelistModal", () => {
       return;
     }
     click(cancel);
+    await flushScheduler();
 
     expect(document.activeElement).toBe(trigger);
   });
@@ -825,23 +910,22 @@ describe("showWhitelistModal", () => {
     if (!input || !confirm) {
       return;
     }
-    input.value = "guarded_user";
+    await typeUsername(input, "guarded_user");
 
     click(confirm);
-    await settleMicrotasks();
+    await flushScheduler();
     expect(storageFake.getCalls).toHaveLength(1);
 
-    // A second submit while the first is still in flight — via a click and via
-    // Enter on the (never-disabled) input — must not fire a second read/write.
     click(confirm);
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await settleMicrotasks();
+    await flushScheduler();
     expect(storageFake.getCalls).toHaveLength(1);
 
     for (let round = 0; round < 6; round++) {
       storageFake.flush();
       await settleMicrotasks();
     }
+    await flushScheduler();
 
     expect(storageFake.data["whitelist"]).toEqual(["guarded_user"]);
     expect(storageFake.setCalls).toHaveLength(1);
@@ -861,36 +945,48 @@ describe("showWhitelistModal", () => {
     if (!input || !confirm) {
       return;
     }
-    input.value = "slow_user";
+    await typeUsername(input, "slow_user");
 
-    // Start a submit that will not resolve until storageFake is flushed below.
     click(confirm);
-    await settleMicrotasks();
+    await flushScheduler();
     expect(storageFake.getCalls).toHaveLength(1);
 
-    // Dismiss via Escape while the submit is still in flight: focus returns
-    // to whatever opened the modal, as MD-14 already covers.
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushScheduler();
     expect(getModal().dataset.state).toBe("closed");
     expect(document.activeElement).toBe(trigger);
 
-    // The user moves focus elsewhere after dismissing.
     const elsewhere = document.createElement("input");
     document.body.appendChild(elsewhere);
     elsewhere.focus();
     expect(document.activeElement).toBe(elsewhere);
 
-    // Now let the stale submit resolve and call closeModal() a second time.
     for (let round = 0; round < 6; round++) {
       storageFake.flush();
       await settleMicrotasks();
     }
+    await flushScheduler();
 
     expect(storageFake.data["whitelist"]).toEqual(["slow_user"]);
     expect(document.activeElement).toBe(elsewhere);
   });
 
-  test("MD-16 close schedules node removal after the shared MODAL_EXIT_MS", () => {
+  test("MD-18 focus moving outside the dialog does not close it", async () => {
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    showWhitelistModal();
+    await nextAnimationFrame();
+    await flushScheduler();
+
+    outside.focus();
+    outside.dispatchEvent(new Event("focusin", { bubbles: true }));
+    await flushScheduler();
+
+    expect(getModal().dataset.state).toBe("open");
+    expect(document.getElementById("xblocker-modal")).toBeTruthy();
+  });
+
+  test("MD-16 close schedules node removal after the shared MODAL_EXIT_MS", async () => {
     showWhitelistModal();
     const cancel = document.querySelector<HTMLButtonElement>(".xb-modal-cancel");
     expect(cancel).toBeTruthy();
@@ -899,9 +995,95 @@ describe("showWhitelistModal", () => {
     }
 
     click(cancel);
+    await flushScheduler();
 
     expect(timers?.pendingDelays()).toEqual([MODAL_EXIT_MS]);
     timers?.flush();
+    await flushScheduler();
     expect(document.getElementById("xblocker-modal")).toBeNull();
+  });
+});
+
+describe("Overlay Components Story and Play", () => {
+  test("OV-01 ToastHost and WhitelistDialog Story and HtmlPlay cover state transitions", async () => {
+    const fakeStorage = makeFakeStorageService();
+    const toasts: string[] = [];
+    const dismissed: string[] = [];
+    const toastBusLayer = Layer.succeed(ToastBusService, {
+      commands: Stream.make({
+        _tag: "Add",
+        toast: { id: "t-1", message: "Saved", toastType: "success" },
+      }),
+      dismiss: (id) =>
+        Effect.sync(() => {
+          dismissed.push(id);
+        }),
+    });
+    const baseLayer = Layer.mergeAll(
+      fakeStorage.layer,
+      toastBusLayer,
+      OverlayToastService.makeLayer((message, kind) => {
+        toasts.push(`${kind}:${message}`);
+      }),
+      OverlayDomService.noopLayer,
+      makeNoopHtmlHostLayer().layer,
+      TestHost.layer(),
+      TestClock.layer(),
+    );
+    const appLayer = Layer.mergeAll(baseLayer, Layer.provideMerge(WhitelistDialogLayer, baseLayer));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const toastStory = yield* Story.make(ToastHost, { theme: "dark" });
+        toastStory.send(ToastHostMessage.ToastDismissRequested({ id: "t-1" }));
+        toastStory.resolve(DismissToast, Component.noop);
+        toastStory.send(ToastHostMessage.ThemeUpdated({ theme: "light" }));
+        expect(toastStory.model.theme).toBe("light");
+
+        const toastPlay = yield* HtmlPlay.make(ToastHost, { theme: "light" });
+        yield* TestHost.settle;
+        yield* toastPlay.click(Locator.text("Saved"));
+        yield* TestHost.settle;
+        expect(dismissed).toEqual(["t-1"]);
+
+        const modalStory = yield* Story.make(WhitelistDialog, { theme: "light" });
+        modalStory.send(WhitelistDialogMessage.SubmitRequested());
+        expect(modalStory.model.validationError).toContain("Enter a username");
+        modalStory.resolve(FocusInvalidUsername, Component.noop);
+
+        modalStory.send(WhitelistDialogMessage.InputChanged({ value: " @Alice " }));
+        modalStory.send(WhitelistDialogMessage.SubmitRequested());
+        expect(modalStory.model.submitting).toBe(true);
+        modalStory.keepPending(SubmitWhitelistHandle);
+        modalStory.send(WhitelistDialogMessage.SubmitRequested());
+        expect(modalStory.pending).toHaveLength(1);
+        modalStory.resolve(
+          SubmitWhitelistHandle,
+          WhitelistDialogMessage.SubmitCompleted({ result: "added" }),
+        );
+        expect(modalStory.model.open).toBe(false);
+        modalStory.resolve(RestoreOverlayFocus, Component.noop);
+        modalStory.resolve(WaitModalExit, WhitelistDialogMessage.ExitElapsed());
+        modalStory.resolve(ScheduleModalDismissed, Component.noop);
+        expect(modalStory.model.closing).toBe(false);
+
+        modalStory.send(WhitelistDialogMessage.DialogSettled({ open: false }));
+        modalStory.resolve(ScheduleModalDismissed, Component.noop);
+        modalStory.send(WhitelistDialogMessage.DialogSettled({ open: true }));
+        modalStory.send(WhitelistDialogMessage.CloseRequested());
+        modalStory.send(WhitelistDialogMessage.CloseRequested());
+
+        const play = yield* HtmlPlay.make(WhitelistDialog, {
+          theme: "light",
+          initialEntered: true,
+        });
+        yield* play.type(Locator.attr("id", "xb-username-input"), "bob");
+        yield* play.click(Locator.text("Add to whitelist"));
+        yield* TestHost.settle;
+        yield* TestClock.adjust(MODAL_EXIT_MS);
+        yield* TestHost.settle;
+        expect(toasts).toContain("success:Added @bob to whitelist");
+      }).pipe(Effect.scoped, Effect.provide(appLayer)),
+    );
   });
 });

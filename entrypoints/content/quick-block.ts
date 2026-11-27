@@ -1,15 +1,7 @@
-// One-click manual ("quick") block/mute for a single account. Two strategies live
-// behind the VITE_QUICK_BLOCK_MODE flag (see docs/adr/0001-one-click-manual-block.md):
-//
-//   auto-confirm  -- watch for X's native confirmation sheet and auto-click confirm,
-//                    scoped to block/mute sheets only. The default: it bypasses X's
-//                    "Block @user?" dialog for the native ••• -> Block (and Mute) flow,
-//                    whether the user gets there by mouse or keyboard, on every surface.
-//                    Mounted once and never on a per-surface basis (see index.ts).
-//   inline        -- the Cursor Console: per-reply Block/Mute/Whitelist buttons that
-//                    call the direct internal API (blockTweet/muteTweet), no confirm.
-//                    More robust (no dialog dependency) but adds its own buttons.
-//   off           -- do nothing.
+import { Command, Component, Mount, UiSchema } from "@effect/ui";
+import { BrowserHost, Html } from "@effect/ui/html";
+import { Context, Duration, Effect, Exit, Layer, Schema, Scope } from "effect";
+
 import {
   addToWhitelist,
   blockTweet,
@@ -18,11 +10,9 @@ import {
   muteTweet,
   type DirectActionType,
 } from "./actions";
-import { createActionButton } from "./buttons";
+import { showToast } from "./overlays";
 import { detectTheme } from "./theme";
-import { showToast } from "./toast";
-// X's DOM vocabulary (the confirmation-sheet confirm selector + block/mute intent
-// classification) lives in one module so it can never drift per surface.
+import { ActionButtonStateSchema, FEEDBACK_RESET_MS, renderUiActionButton } from "./ui-buttons";
 import { CONFIRMATION_SHEET_CONFIRM_SELECTOR, intentFromClick } from "./x-dom";
 
 export type QuickBlockMode = "inline" | "auto-confirm" | "off";
@@ -30,23 +20,11 @@ export type QuickBlockMode = "inline" | "auto-confirm" | "off";
 export const DEFAULT_QUICK_BLOCK_MODE: QuickBlockMode = "auto-confirm";
 
 const CONSOLE_CLASS = "xb-console";
-
-// X reuses the confirmationSheetConfirm testid across many sheets (block, delete,
-// unfollow, log out, ...) AND localizes their text, so neither the testid nor the wording
-// can classify a sheet reliably -- an English "block|mute" text match silently fails on a
-// non-English UI (verified: a zh-Hant client shows "封鎖 @user"). Instead we only confirm a
-// sheet that appears shortly after we observed the user trigger a block/mute, keyed off the
-// language-independent menu-item testids. Delete/unfollow sheets are never auto-confirmed
-// because they originate from different menu items.
-//
-// Safety: the armed intent is consumed on confirm and dropped the moment the user does
-// anything else (cancel, open another menu, or any click that is not the block/mute item
-// or our own confirm). Otherwise a mute that shows no sheet, or a cancelled block, could
-// leave an intent armed that then auto-confirms a later destructive sheet (delete, log
-// out). The short window is only a backstop for the rare no-intervening-click case.
 const AUTO_CONFIRM_WINDOW_MS = 2000;
+const THEME_SCHEMA = Schema.Literals(["dark", "light"]);
+export const CursorConsoleActionSchema = Schema.Literals(["block", "mute", "whitelist"]);
+export type CursorConsoleAction = typeof CursorConsoleActionSchema.Type;
 
-/** Validate an arbitrary flag value, falling back to the default mode. */
 export function normalizeQuickBlockMode(raw: unknown): QuickBlockMode {
   if (raw === "inline" || raw === "auto-confirm" || raw === "off") {
     return raw;
@@ -54,18 +32,156 @@ export function normalizeQuickBlockMode(raw: unknown): QuickBlockMode {
   return DEFAULT_QUICK_BLOCK_MODE;
 }
 
-/** The build-time strategy from VITE_QUICK_BLOCK_MODE (same env convention as Convex). */
 export function resolveQuickBlockMode(): QuickBlockMode {
   return normalizeQuickBlockMode(import.meta.env["VITE_QUICK_BLOCK_MODE"]);
 }
 
 export type QuickBlockOptions = {
   mode: QuickBlockMode;
-  /** Fired after a successful single block/mute (e.g. to bump the rail's session count). */
   onActed?: (kind: DirectActionType) => void;
-  /** Injectable clock for the auto-confirm window; defaults to performance.now(). */
   now?: () => number;
 };
+
+export interface CursorConsoleActionsShape {
+  readonly runAction: (action: CursorConsoleAction, username: string) => Effect.Effect<boolean>;
+}
+
+export class CursorConsoleActionsService extends Context.Service<
+  CursorConsoleActionsService,
+  CursorConsoleActionsShape
+>()("xblocker/CursorConsoleActionsService") {}
+
+export const CursorConsoleMessage = UiSchema.TaggedEnum({
+  ClickedAction: { action: CursorConsoleActionSchema },
+  ActionCompleted: { action: CursorConsoleActionSchema, ok: Schema.Boolean },
+  FeedbackReset: { action: CursorConsoleActionSchema },
+});
+
+export class ExecuteCursorAction extends Command.Service<ExecuteCursorAction>()(
+  "xblocker/ExecuteCursorAction",
+  {
+    args: { action: CursorConsoleActionSchema, username: Schema.String },
+    success: CursorConsoleMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const actions = yield* CursorConsoleActionsService;
+      return ({ action, username }) =>
+        actions
+          .runAction(action, username)
+          .pipe(Effect.map((ok) => CursorConsoleMessage.ActionCompleted({ action, ok })));
+    }),
+  );
+}
+
+export const WaitCursorFeedbackReset = Command.make(
+  "WaitCursorFeedbackReset",
+  { args: { action: CursorConsoleActionSchema } },
+  ({ action }) =>
+    Effect.sleep(Duration.millis(FEEDBACK_RESET_MS)).pipe(
+      Effect.as(CursorConsoleMessage.FeedbackReset({ action })),
+    ),
+);
+
+export const CursorConsoleLayer = ExecuteCursorAction.layer;
+
+const StopConsoleClickMount = Mount.make("StopConsoleClick", {}, (node: HTMLDivElement) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const onClick = (event: Event) => {
+        event.stopPropagation();
+      };
+      node.addEventListener("click", onClick);
+      return () => {
+        node.removeEventListener("click", onClick);
+      };
+    }),
+    (cleanup) => Effect.sync(cleanup),
+  ).pipe(Effect.andThen(Effect.never), Effect.as(Component.noop)),
+);
+
+export const CursorConsolePropsSchema = Schema.Struct({
+  username: Schema.String,
+  theme: THEME_SCHEMA,
+});
+
+const STATE_FIELD = {
+  block: "blockState",
+  mute: "muteState",
+  whitelist: "whitelistState",
+} as const;
+
+export const CursorConsoleComponent = Html.component({
+  name: "CursorConsoleComponent",
+  props: CursorConsolePropsSchema,
+  model: Schema.Struct({
+    username: Schema.String,
+    theme: THEME_SCHEMA,
+    blockState: ActionButtonStateSchema,
+    muteState: ActionButtonStateSchema,
+    whitelistState: ActionButtonStateSchema,
+  }),
+  message: CursorConsoleMessage,
+}).make({
+  init: ({ props }) => ({
+    username: props.username,
+    theme: props.theme,
+    blockState: "idle" as const,
+    muteState: "idle" as const,
+    whitelistState: "idle" as const,
+  }),
+  update: {
+    ClickedAction: ($, { action }) => {
+      const field = STATE_FIELD[action];
+      if ($.model[field] !== "idle") {
+        return $.model;
+      }
+      return $.evolve({ [field]: "busy" as const }).run(
+        ExecuteCursorAction.make({ action, username: $.model.username }),
+      );
+    },
+    ActionCompleted: ($, { action, ok }) =>
+      $.evolve({
+        [STATE_FIELD[action]]: ok ? ("success" as const) : ("error" as const),
+      }).run(WaitCursorFeedbackReset.make({ action })),
+    FeedbackReset: ($, { action }) => $.evolve({ [STATE_FIELD[action]]: "idle" as const }),
+  },
+  view: (h, model) =>
+    h.div
+      .class(`xb-root ${CONSOLE_CLASS}`)
+      .attrs({
+        "data-xb-theme": model.theme,
+        role: "group",
+        "aria-label": `XBlocker quick actions for @${model.username}`,
+      })
+      .onMount(StopConsoleClickMount())
+      .children(
+        renderUiActionButton(h, {
+          action: "block",
+          icon: "block",
+          label: `Block @${model.username}`,
+          state: model.blockState,
+          onPress: CursorConsoleMessage.ClickedAction({ action: "block" }),
+        }),
+        renderUiActionButton(h, {
+          action: "mute",
+          icon: "mute",
+          label: `Mute @${model.username}`,
+          state: model.muteState,
+          onPress: CursorConsoleMessage.ClickedAction({ action: "mute" }),
+        }),
+        renderUiActionButton(h, {
+          action: "whitelist",
+          icon: "whitelist",
+          label: `Whitelist @${model.username}`,
+          state: model.whitelistState,
+          onPress: CursorConsoleMessage.ClickedAction({ action: "whitelist" }),
+        }),
+      ),
+});
+
+let consoleSeq = 0;
 
 export class QuickBlock {
   private readonly mode: QuickBlockMode;
@@ -74,9 +190,8 @@ export class QuickBlock {
   private observer: MutationObserver | null = null;
   private sheetWatchTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingNativeAction: { kind: DirectActionType; at: number } | null = null;
+  private readonly mountedConsoles = new Map<HTMLElement, { readonly scope: Scope.Closeable }>();
 
-  // Capture-phase so we record the intent before X tears the menu down. Keyed off the
-  // testids, which are stable across locales (unlike the sheet text).
   private readonly nativeActionListener = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof Element)) return;
@@ -85,10 +200,6 @@ export class QuickBlock {
       this.pendingNativeAction = { kind: intent, at: this.now() };
       this.startSheetWatch();
     } else if (!target.closest(CONFIRMATION_SHEET_CONFIRM_SELECTOR)) {
-      // Any other click -- cancelling the sheet, opening a different menu, or a
-      // sheet-less mute followed by some unrelated action -- means the user moved on.
-      // Drop the intent so it can never auto-confirm a later, foreign sheet (delete
-      // post, log out, unfollow). Our own programmatic confirm click is excluded.
       this.pendingNativeAction = null;
       this.stopSheetWatch();
     }
@@ -105,8 +216,6 @@ export class QuickBlock {
       return;
     }
     if (this.mode === "inline") {
-      // Inline consoles must follow replies as X streams them in, so the observer
-      // lives as long as the surface.
       this.observer = new MutationObserver(() => {
         this.scan();
       });
@@ -114,11 +223,6 @@ export class QuickBlock {
       this.scan();
       return;
     }
-    // auto-confirm: a confirmation sheet can only follow a block/mute menu click, yet a
-    // session-long body observer paid a full-document query on EVERY mutation batch of a
-    // page that mutates constantly (timeline virtualization). Observe only while an
-    // armed intent's confirm window is open (see startSheetWatch), which drops the
-    // steady-state cost of this mode to a single click listener.
     document.addEventListener("click", this.nativeActionListener, true);
   }
 
@@ -127,12 +231,13 @@ export class QuickBlock {
     this.observer?.disconnect();
     this.observer = null;
     document.removeEventListener("click", this.nativeActionListener, true);
-    for (const node of document.querySelectorAll(`.${CONSOLE_CLASS}`)) {
-      node.remove();
+    for (const [stage, entry] of this.mountedConsoles) {
+      stage.remove();
+      Effect.runSync(Scope.close(entry.scope, Exit.void));
     }
+    this.mountedConsoles.clear();
   }
 
-  /** Begin (or extend) the short mutation watch that auto-confirms the coming sheet. */
   private startSheetWatch(): void {
     if (!this.observer) {
       this.observer = new MutationObserver(() => {
@@ -147,11 +252,9 @@ export class QuickBlock {
       this.sheetWatchTimer = null;
       this.stopSheetWatch();
     }, AUTO_CONFIRM_WINDOW_MS);
-    // The sheet may already be in the DOM by the time the click reaches us.
     this.scan();
   }
 
-  /** Tear down the armed-intent watch; in auto-confirm mode the observer goes with it. */
   private stopSheetWatch(): void {
     if (this.sheetWatchTimer !== null) {
       clearTimeout(this.sheetWatchTimer);
@@ -163,7 +266,6 @@ export class QuickBlock {
     }
   }
 
-  /** Observer entry point, also called directly in tests for determinism. */
   scan(): void {
     if (this.mode === "inline") {
       this.injectConsoles();
@@ -173,8 +275,6 @@ export class QuickBlock {
   }
 
   private injectConsoles(): void {
-    // One reply-region computation per scan; testing each article individually
-    // re-scanned the whole document per article (O(N^2) on long threads).
     for (const article of getConversationReplies()) {
       if (article.querySelector(`.${CONSOLE_CLASS}`)) {
         continue;
@@ -183,51 +283,34 @@ export class QuickBlock {
       if (!username) {
         continue;
       }
-      // The console is positioned absolutely; give the reply a positioning context
-      // without disturbing one X may already have set inline.
       if (article instanceof HTMLElement && !article.style.position) {
         article.style.position = "relative";
       }
-      article.appendChild(this.createConsole(article, username));
+      const stage = document.createElement("div");
+      stage.style.display = "contents";
+      article.appendChild(stage);
+      const scope = Effect.runSync(Scope.make());
+      this.mountedConsoles.set(stage, { scope });
+
+      const actionsLayer = Layer.succeed(CursorConsoleActionsService, {
+        runAction: (action, targetUsername) =>
+          action === "whitelist"
+            ? Effect.promise(() => this.whitelistOnly(targetUsername))
+            : Effect.promise(() => this.act(action, article)),
+      });
+      const appLayer = Layer.provideMerge(CursorConsoleLayer, actionsLayer);
+      const key = `console-${++consoleSeq}`;
+
+      Effect.runSync(
+        BrowserHost.mountEffect(CursorConsoleComponent, { username, theme: detectTheme() }, stage, {
+          head: false,
+          key,
+        }).pipe(Effect.provide(appLayer), Scope.provide(scope)),
+      );
     }
   }
 
-  private createConsole(article: Element, username: string): HTMLDivElement {
-    const console = document.createElement("div");
-    console.className = `xb-root ${CONSOLE_CLASS}`;
-    console.dataset.xbTheme = detectTheme();
-    console.setAttribute("role", "group");
-    console.setAttribute("aria-label", `XBlocker quick actions for @${username}`);
-
-    console.append(
-      createActionButton({
-        action: "block",
-        icon: "block",
-        label: `Block @${username}`,
-        onClick: () => this.act("block", article),
-      }),
-      createActionButton({
-        action: "mute",
-        icon: "mute",
-        label: `Mute @${username}`,
-        onClick: () => this.act("mute", article),
-      }),
-      createActionButton({
-        action: "whitelist",
-        icon: "whitelist",
-        label: `Whitelist @${username}`,
-        onClick: () => this.whitelistOnly(username),
-      }),
-    );
-
-    // Stop clicks reaching X's article link, which would navigate to the tweet.
-    console.addEventListener("click", (event) => {
-      event.stopPropagation();
-    });
-    return console;
-  }
-
-  private async act(kind: DirectActionType, article: Element): Promise<void> {
+  private async act(kind: DirectActionType, article: Element): Promise<boolean> {
     const result = await (kind === "block" ? blockTweet(article) : muteTweet(article));
 
     if (result.status === "blocked" || result.status === "muted") {
@@ -236,29 +319,28 @@ export class QuickBlock {
       }
       this.onActed(kind);
       showToast(`${kind === "block" ? "Blocked" : "Muted"} @${result.username}`, "success");
-      return;
+      return true;
     }
     if (result.status === "skipped") {
       showToast(`@${result.username} is whitelisted`, "info");
-      return;
+      return true;
     }
-    // Surface failure on the button (busy -> error) and to the user.
     showToast(`Could not ${kind}. Stay signed in to X and retry.`, "warning");
-    throw new Error(`Quick ${kind} failed.`);
+    return false;
   }
 
-  private async whitelistOnly(username: string): Promise<void> {
+  private async whitelistOnly(username: string): Promise<boolean> {
     const result = await addToWhitelist(username);
     if (result === "added") {
       showToast(`Added @${username} to whitelist`, "success");
-      return;
+      return true;
     }
     if (result === "exists") {
       showToast(`@${username} is already in the whitelist`, "warning");
-      return;
+      return true;
     }
     showToast("Could not update the whitelist. Try again.", "warning");
-    throw new Error("Whitelist update failed.");
+    return false;
   }
 
   private tryAutoConfirm(): void {
@@ -266,12 +348,10 @@ export class QuickBlock {
     if (!(confirm instanceof HTMLElement) || confirm.dataset.xbAutoConfirmed === "true") {
       return;
     }
-    // Only confirm a sheet that follows a block/mute we just saw the user trigger.
     const pending = this.pendingNativeAction;
     if (!pending || this.now() - pending.at > AUTO_CONFIRM_WINDOW_MS) {
       return;
     }
-    // Clear + mark before clicking so a re-entrant observer fire never double-confirms.
     this.pendingNativeAction = null;
     confirm.dataset.xbAutoConfirmed = "true";
     confirm.click();

@@ -94,6 +94,42 @@ Object.assign(g, {
   location: happyWindow.location,
   requestAnimationFrame: happyWindow.requestAnimationFrame.bind(happyWindow),
   cancelAnimationFrame: happyWindow.cancelAnimationFrame.bind(happyWindow),
+  CSS:
+    typeof g.CSS === "object" && g.CSS !== null
+      ? g.CSS
+      : {
+          escape(value: string): string {
+            let out = "";
+            for (let i = 0; i < value.length; i++) {
+              const code = value.charCodeAt(i);
+              if (code === 0x0000) {
+                out += "\uFFFD";
+              } else if (
+                (code >= 0x0001 && code <= 0x001f) ||
+                code === 0x007f ||
+                (i === 0 && code >= 0x0030 && code <= 0x0039) ||
+                (i === 1 && code >= 0x0030 && code <= 0x0039 && value.charCodeAt(0) === 0x002d)
+              ) {
+                out += `\\${code.toString(16)} `;
+              } else if (i === 0 && value.length === 1 && code === 0x002d) {
+                out += `\\${value.charAt(i)}`;
+              } else if (
+                code >= 0x0080 ||
+                code === 0x002d ||
+                code === 0x005f ||
+                (code >= 0x0030 && code <= 0x0039) ||
+                (code >= 0x0041 && code <= 0x005a) ||
+                (code >= 0x0061 && code <= 0x007a)
+              ) {
+                out += value.charAt(i);
+              } else {
+                out += `\\${value.charAt(i)}`;
+              }
+            }
+            return out;
+          },
+          supports: () => false,
+        },
 });
 
 const activeObservers = new Set<MutationObserver>();
@@ -269,7 +305,14 @@ g.chrome = {
 /** Point window.location/location at a fake URL without happy-dom navigation. */
 export function setWindowLocation(href: string): void {
   const url = new URL(href);
-  const fakeLocation = { hostname: url.hostname, href };
+  const fakeLocation = {
+    hostname: url.hostname,
+    href: url.href,
+    origin: url.origin,
+    pathname: url.pathname,
+    search: url.search,
+    hash: url.hash,
+  };
   Object.defineProperty(happyWindow, "location", {
     configurable: true,
     value: fakeLocation,

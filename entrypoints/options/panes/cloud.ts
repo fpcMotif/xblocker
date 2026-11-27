@@ -1,344 +1,434 @@
-// Cloud backup pane. Cloud-session owns lazy transport loading and wipe orchestration.
-//
-// One "Cloud backup" toggle and one "Sync now" button drive every synced collection
-// (ADR-0005); the pane shows each collection's own status block (status / last synced
-// / pending) so the user can tell whether the whitelist specifically is caught up.
-// "Wipe cloud data" stays blocklist-only by spec: it never touches cloud-mirrored
-// whitelist rows.
-
-import {
-  type CloudSyncDeps,
-  createCloudSyncSession,
-  formatSyncAge,
-} from "../../../packages/sync/cloud-session";
-import { CLOUD_BACKUP_KEY, storageSet } from "../../../packages/storage/chrome-storage";
-import {
-  blockedCollection,
-  readCloudDisplayState,
-  whitelistCollection,
-  type SyncMeta,
-} from "../../../packages/sync/sync-engine";
-
-export const WIPE_CONFIRM_WORD = "WIPE";
+import { Command, Component, UiSchema } from "@effect/ui";
+import { Html, HtmlCommand } from "@effect/ui/html";
+import { Button, Input, Switch } from "@effect/ui-kit";
 import * as stylex from "@stylexjs/stylex";
+import { Effect, Layer, Schema } from "effect";
+
+import { formatSyncAge } from "../../../packages/sync/cloud-session";
+import { CloudSyncService } from "../../lib/cloud-sync-service";
+import { cx } from "../../lib/cx";
+import { StorageService } from "../../lib/storage-service";
 import { optionsShellStyles as shellStyles } from "../options-shell.stylex";
 import { optionsTableStyles as tableStyles } from "../options-table.stylex";
 
+export const WIPE_CONFIRM_WORD = "WIPE";
 export { formatSyncAge };
-type PaneHandle = { destroy(): void };
 
 const PANE_DESC = "Mirror your blocked list and whitelist to your private Convex project.";
 
-function renderUnconfigured(container: HTMLElement): void {
-  const wrapper = document.createElement("div");
-  wrapper.className = `${stylex.props(shellStyles.paneForm).className} xb-opt-pane-form`;
+export const CloudCollectionDisplaySchema = Schema.Struct({
+  lastSyncAt: Schema.optional(Schema.Number),
+  pendingCount: Schema.Number,
+});
 
-  const header = document.createElement("div");
-  header.className = `${stylex.props(shellStyles.paneHeader).className} xb-opt-pane-header`;
-  const h1 = document.createElement("h1");
-  h1.className = `${stylex.props(shellStyles.paneHeaderH1).className}`;
-  h1.textContent = "Cloud backup";
-  const desc = document.createElement("p");
-  desc.className = `${stylex.props(shellStyles.paneHeaderP).className}`;
-  desc.textContent = PANE_DESC;
-  header.append(h1, desc);
+export type CloudCollectionDisplay = typeof CloudCollectionDisplaySchema.Type;
 
-  const card = document.createElement("div");
-  card.className = `${stylex.props(shellStyles.empty).className} xb-opt-empty`;
-  const title = document.createElement("p");
-  title.textContent = "Cloud backup isn't configured for this build.";
-  const caption = document.createElement("p");
-  caption.className = `${stylex.props(tableStyles.fieldCaption).className} xb-opt-field-caption`;
-  caption.textContent = "Neither your blocked list nor your whitelist is syncing.";
-  card.append(title, caption);
-
-  wrapper.append(header, card);
-  container.replaceChildren(wrapper);
-}
-
-type CollectionBlock = {
-  element: HTMLElement;
-  setDisplay(enabled: boolean, meta: SyncMeta, pendingCount: number): void;
-  setStatusText(text: string): void;
-};
-
-/** One collection's status block: a leading row named after the collection carrying
- *  its On/Off status, then Last synced / Pending actions rows. */
-function buildCollectionBlock(title: string, now: () => number): CollectionBlock {
-  function metaRow(label: string): { row: HTMLElement; value: HTMLElement } {
-    const row = document.createElement("div");
-    row.className = `${stylex.props(shellStyles.row, shellStyles.rowMeta).className} xb-opt-row xb-opt-row-meta`;
-    const labelEl = document.createElement("span");
-    labelEl.className = `${stylex.props(shellStyles.rowTitle).className} xb-opt-row-title`;
-    labelEl.textContent = label;
-    const value = document.createElement("span");
-    value.className = `${stylex.props(shellStyles.rowValue).className} xb-opt-row-value`;
-    row.append(labelEl, value);
-    return { row, value };
-  }
-
-  const status = metaRow(title);
-  const lastSynced = metaRow("Last synced");
-  const pending = metaRow("Pending actions");
-
-  const element = document.createElement("div");
-  element.className = "xb-opt-collection";
-  element.append(status.row, lastSynced.row, pending.row);
-
+export function toCloudCollectionDisplay(display: {
+  readonly meta: { readonly lastSyncAt?: number | undefined };
+  readonly pendingCount: number;
+}): CloudCollectionDisplay {
   return {
-    element,
-    setDisplay(enabled, meta, pendingCount) {
-      status.value.textContent = enabled ? "On" : "Off";
-      status.value.dataset.state = enabled ? "on" : "off";
-      lastSynced.value.textContent = formatSyncAge(meta, now());
-      pending.value.textContent = String(pendingCount);
-    },
-    setStatusText(text) {
-      status.value.textContent = text;
-      status.value.dataset.state = "error";
-    },
+    ...(display.meta.lastSyncAt !== undefined
+      ? { lastSyncAt: display.meta.lastSyncAt }
+      : undefined),
+    pendingCount: display.pendingCount,
   };
 }
 
-export async function renderCloudPane(
-  container: HTMLElement,
-  opts: RenderCloudPaneOptions = {},
-): Promise<PaneHandle> {
-  const now = opts.now ?? Date.now;
-  const syncSession = createCloudSyncSession(opts);
+const WipeButtonRef = Html.ref("CloudWipeButton", "button");
+const WipeInputRef = Html.ref("CloudWipeInput", "input");
 
-  if (!(await syncSession.isBuildConfigured())) {
-    renderUnconfigured(container);
-    return { destroy() {} };
-  }
+export const CloudPaneMessage = UiSchema.TaggedEnum({
+  ToggledBackup: { checked: Schema.Boolean },
+  ClickedSyncNow: {},
+  CompletedSyncNow: {
+    synced: Schema.Boolean,
+    blocked: Schema.NullOr(CloudCollectionDisplaySchema),
+    whitelist: Schema.NullOr(CloudCollectionDisplaySchema),
+    nowMs: Schema.Number,
+  },
+  FailedSyncNow: {},
+  ClickedOpenWipe: {},
+  ClickedCancelWipe: {},
+  PressedEscapeInWipe: {},
+  UpdatedWipeDraft: { value: Schema.String },
+  ClickedConfirmWipe: {},
+  CompletedWipe: { pendingCount: Schema.Number },
+  FailedWipe: { message: Schema.String },
+});
 
-  const [blockedDisplay, whitelistDisplay] = await Promise.all([
-    readCloudDisplayState(blockedCollection),
-    readCloudDisplayState(whitelistCollection),
-  ]);
-  let enabled = blockedDisplay.enabled;
-
-  const wrapper = document.createElement("div");
-  wrapper.className = `${stylex.props(shellStyles.paneForm).className} xb-opt-pane-form`;
-
-  const header = document.createElement("div");
-  header.className = `${stylex.props(shellStyles.paneHeader).className} xb-opt-pane-header`;
-  const h1 = document.createElement("h1");
-  h1.className = `${stylex.props(shellStyles.paneHeaderH1).className}`;
-  h1.textContent = "Cloud backup";
-  const desc = document.createElement("p");
-  desc.className = `${stylex.props(shellStyles.paneHeaderP).className}`;
-  desc.textContent = PANE_DESC;
-  header.append(h1, desc);
-
-  const statusCard = document.createElement("div");
-  statusCard.className = `${stylex.props(shellStyles.card).className} xb-opt-card`;
-
-  const toggleRow = document.createElement("label");
-  toggleRow.className = `${stylex.props(shellStyles.row).className} xb-opt-row`;
-  const toggleCopy = document.createElement("span");
-  toggleCopy.className = `${stylex.props(shellStyles.rowCopy).className} xb-opt-row-copy`;
-  const toggleTitle = document.createElement("span");
-  toggleTitle.className = `${stylex.props(shellStyles.rowTitle).className} xb-opt-row-title`;
-  toggleTitle.textContent = "Back up blocked list and whitelist";
-  const toggleCaption = document.createElement("span");
-  toggleCaption.className = `${stylex.props(shellStyles.rowCaption).className} xb-opt-row-caption`;
-  toggleCaption.textContent = "One switch mirrors both lists to your Convex project.";
-  toggleCopy.append(toggleTitle, toggleCaption);
-  const toggleInput = document.createElement("input");
-  toggleInput.type = "checkbox";
-  toggleInput.className = `${stylex.props(shellStyles.switchInput).className} xb-opt-switch`;
-  toggleInput.checked = enabled;
-  toggleRow.append(toggleCopy, toggleInput);
-
-  const blockedBlock = buildCollectionBlock("Blocked list", now);
-  const whitelistBlock = buildCollectionBlock("Whitelist", now);
-
-  const syncRow = document.createElement("div");
-  syncRow.className = `${stylex.props(shellStyles.row, shellStyles.rowLast).className} xb-opt-row`;
-  const syncButton = document.createElement("button");
-  syncButton.type = "button";
-  syncButton.className = `${stylex.props(tableStyles.btn, tableStyles.btnSecondary).className} xb-opt-btn`;
-  syncButton.dataset.variant = "secondary";
-  syncButton.style.minWidth = "96px";
-  syncButton.textContent = "Sync now";
-  syncRow.append(syncButton);
-
-  statusCard.append(toggleRow, blockedBlock.element, whitelistBlock.element, syncRow);
-
-  function refreshBlocks(
-    blocked: { meta: SyncMeta; pendingCount: number },
-    whitelist: { meta: SyncMeta; pendingCount: number },
-  ): void {
-    blockedBlock.setDisplay(enabled, blocked.meta, blocked.pendingCount);
-    whitelistBlock.setDisplay(enabled, whitelist.meta, whitelist.pendingCount);
-  }
-  refreshBlocks(blockedDisplay, whitelistDisplay);
-
-  // The latest rendered per-collection state, kept so the toggle and wipe paths can
-  // re-render without re-reading storage.
-  let currentBlocked = { meta: blockedDisplay.meta, pendingCount: blockedDisplay.pendingCount };
-  let currentWhitelist = {
-    meta: whitelistDisplay.meta,
-    pendingCount: whitelistDisplay.pendingCount,
-  };
-
-  toggleInput.addEventListener("change", () => {
-    enabled = toggleInput.checked;
-    void storageSet({ [CLOUD_BACKUP_KEY]: enabled });
-    refreshBlocks(currentBlocked, currentWhitelist);
-  });
-
-  const syncNow = async (): Promise<void> => {
-    syncButton.disabled = true;
-    syncButton.textContent = "Syncing…";
-    try {
-      const result = await syncSession.runManual();
-      if (result?.outcome.status === "synced") {
-        // The sync stamped both collections' meta and drained both outboxes — re-read
-        // both instead of assuming, so a partially-failed future change can't desync
-        // the two blocks.
-        const [nextBlocked, nextWhitelist] = await Promise.all([
-          readCloudDisplayState(blockedCollection),
-          readCloudDisplayState(whitelistCollection),
-        ]);
-        currentBlocked = { meta: nextBlocked.meta, pendingCount: nextBlocked.pendingCount };
-        currentWhitelist = { meta: nextWhitelist.meta, pendingCount: nextWhitelist.pendingCount };
-      }
-      // Only the success/unconfigured path refreshes from the current display state
-      // here — refreshBlocks() would otherwise immediately overwrite the "Sync failed"
-      // text the catch below sets, making a real failure invisible to the user.
-      refreshBlocks(currentBlocked, currentWhitelist);
-    } catch {
-      blockedBlock.setStatusText("Sync failed");
-      whitelistBlock.setStatusText("Sync failed");
-    } finally {
-      syncButton.disabled = false;
-      syncButton.textContent = "Sync now";
-    }
-  };
-  syncButton.addEventListener("click", () => {
-    void syncNow();
-  });
-
-  const dangerCard = document.createElement("div");
-  dangerCard.className = `${stylex.props(shellStyles.card, shellStyles.cardNext, shellStyles.cardDanger).className} xb-opt-card`;
-  dangerCard.dataset.danger = "true";
-
-  const dangerHeader = document.createElement("div");
-  dangerHeader.className = `${stylex.props(shellStyles.cardHeader).className} xb-opt-card-header`;
-  const dangerTitle = document.createElement("h2");
-  dangerTitle.className = `${stylex.props(shellStyles.cardHeaderH2, shellStyles.cardHeaderH2Danger).className}`;
-  dangerTitle.textContent = "Danger zone";
-  dangerHeader.appendChild(dangerTitle);
-
-  const dangerBody = document.createElement("p");
-  dangerBody.className = `${stylex.props(shellStyles.dangerBody).className} xb-opt-danger-body`;
-  dangerBody.textContent =
-    "Permanently delete every account this owner has synced to the cloud. This cannot be undone and does not touch your local block/mute list or your cloud-mirrored whitelist. Turns cloud backup off.";
-
-  const dangerActions = document.createElement("div");
-  dangerActions.className = `${stylex.props(shellStyles.dangerActions).className} xb-opt-danger-actions`;
-  const wipeButton = document.createElement("button");
-  wipeButton.type = "button";
-  wipeButton.className = `${stylex.props(tableStyles.btn, tableStyles.btnDanger).className} xb-opt-btn`;
-  wipeButton.dataset.variant = "danger";
-  wipeButton.textContent = "Wipe cloud data";
-  dangerActions.appendChild(wipeButton);
-
-  const wipePanel = document.createElement("div");
-  wipePanel.className = `${stylex.props(shellStyles.wipePanel).className} xb-opt-wipe-panel`;
-  wipePanel.dataset.open = "false";
-  wipePanel.inert = true;
-  wipeButton.setAttribute("aria-expanded", "false");
-
-  const wipeCaption = document.createElement("p");
-  wipeCaption.className = `${stylex.props(tableStyles.fieldCaption).className} xb-opt-field-caption`;
-  wipeCaption.textContent = `Type ${WIPE_CONFIRM_WORD} to confirm.`;
-
-  const wipeRow = document.createElement("div");
-  wipeRow.className = `${stylex.props(shellStyles.wipeRow).className} xb-opt-wipe-row`;
-  const wipeInput = document.createElement("input");
-  wipeInput.className = `${stylex.props(tableStyles.input).className} xb-opt-input`;
-  wipeInput.setAttribute("aria-label", "Type WIPE to confirm");
-  const cancelButton = document.createElement("button");
-  cancelButton.type = "button";
-  cancelButton.className = `${stylex.props(tableStyles.btn, tableStyles.btnSecondary).className} xb-opt-btn`;
-  cancelButton.dataset.variant = "secondary";
-  cancelButton.textContent = "Cancel";
-  const confirmButton = document.createElement("button");
-  confirmButton.type = "button";
-  confirmButton.className = `${stylex.props(tableStyles.btn, tableStyles.btnDanger).className} xb-opt-btn`;
-  confirmButton.dataset.variant = "danger";
-  confirmButton.textContent = "Confirm wipe";
-  confirmButton.disabled = true;
-  wipeRow.append(wipeInput, cancelButton, confirmButton);
-
-  const wipeResult = document.createElement("p");
-  wipeResult.className = `${stylex.props(tableStyles.fieldCaption, tableStyles.fieldCaptionDanger).className} xb-opt-field-caption`;
-  wipeResult.hidden = true;
-
-  wipePanel.append(wipeCaption, wipeRow, wipeResult);
-  dangerCard.append(dangerHeader, dangerBody, dangerActions, wipePanel);
-
-  function closeWipePanel(): void {
-    wipePanel.dataset.open = "false";
-    wipePanel.inert = true;
-    wipeButton.setAttribute("aria-expanded", "false");
-    wipeInput.value = "";
-    confirmButton.disabled = true;
-    wipeResult.hidden = true;
-  }
-
-  wipeButton.addEventListener("click", () => {
-    wipePanel.dataset.open = "true";
-    wipePanel.inert = false;
-    wipeButton.setAttribute("aria-expanded", "true");
-    wipeInput.focus();
-  });
-  cancelButton.addEventListener("click", () => {
-    closeWipePanel();
-    wipeButton.focus();
-  });
-  wipePanel.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || cancelButton.disabled) return;
-    closeWipePanel();
-    wipeButton.focus();
-  });
-  wipeInput.addEventListener("input", () => {
-    confirmButton.disabled = wipeInput.value.trim().toUpperCase() !== WIPE_CONFIRM_WORD;
-  });
-  const confirmWipe = async (): Promise<void> => {
-    confirmButton.disabled = true;
-    cancelButton.disabled = true;
-    try {
-      const result = await syncSession.wipeCloud();
-      enabled = false;
-      toggleInput.checked = false;
-      // The wipe is blocklist-only: reset the blocked block, leave the whitelist's
-      // cloud state (and its displayed sync status) untouched.
-      currentBlocked = { meta: {}, pendingCount: result.pendingCount };
-      refreshBlocks(currentBlocked, currentWhitelist);
-      closeWipePanel();
-    } catch (error) {
-      wipeResult.hidden = false;
-      wipeResult.dataset.tone = "danger";
-      wipeResult.textContent = `Wipe failed: ${error instanceof Error ? error.message : String(error)}`;
-      cancelButton.disabled = false;
-      confirmButton.disabled = wipeInput.value.trim().toUpperCase() !== WIPE_CONFIRM_WORD;
-    }
-  };
-  confirmButton.addEventListener("click", () => {
-    void confirmWipe();
-  });
-
-  wrapper.append(header, statusCard, dangerCard);
-  container.replaceChildren(wrapper);
-
-  return { destroy() {} };
+export class SetCloudBackupFlag extends Command.Service<SetCloudBackupFlag>()(
+  "xblocker/options/cloud/SetBackupFlag",
+  {
+    args: { enabled: Schema.Boolean },
+    mode: "queue",
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const storage = yield* StorageService;
+      return ({ enabled }) => storage.writeCloudBackupEnabled(enabled);
+    }),
+  );
 }
 
-export type RenderCloudPaneOptions = Pick<
-  CloudSyncDeps,
-  "clearCloud" | "loadAdapter" | "now" | "probeConfigured"
->;
+export class SyncCloudNow extends Command.Service<SyncCloudNow>()(
+  "xblocker/options/cloud/SyncNow",
+  {
+    mode: "queue",
+    success: CloudPaneMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const cloud = yield* CloudSyncService;
+      return () =>
+        Effect.gen(function* () {
+          const result = yield* cloud.runManual;
+          if (result?.outcome.status === "synced") {
+            const [blocked, whitelist] = yield* Effect.all([
+              cloud.readDisplayState("blocked"),
+              cloud.readDisplayState("whitelist"),
+            ]);
+            return CloudPaneMessage.CompletedSyncNow({
+              synced: true,
+              blocked: toCloudCollectionDisplay(blocked),
+              whitelist: toCloudCollectionDisplay(whitelist),
+              nowMs: result.outcome.at,
+            });
+          }
+          return CloudPaneMessage.CompletedSyncNow({
+            synced: false,
+            blocked: null,
+            whitelist: null,
+            nowMs: Date.now(),
+          });
+        }).pipe(Effect.catch(() => Effect.succeed(CloudPaneMessage.FailedSyncNow())));
+    }),
+  );
+}
+
+export class WipeCloudData extends Command.Service<WipeCloudData>()(
+  "xblocker/options/cloud/WipeData",
+  {
+    success: CloudPaneMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const cloud = yield* CloudSyncService;
+      return () =>
+        cloud.wipeCloud.pipe(
+          Effect.match({
+            onSuccess: ({ pendingCount }) => CloudPaneMessage.CompletedWipe({ pendingCount }),
+            onFailure: (error) => CloudPaneMessage.FailedWipe({ message: error.message }),
+          }),
+        );
+    }),
+  );
+}
+
+export const CloudPaneLayer = Layer.mergeAll(
+  SetCloudBackupFlag.layer,
+  SyncCloudNow.layer,
+  WipeCloudData.layer,
+);
+
+const CloudPaneModelSchema = Schema.Struct({
+  configured: Schema.Boolean,
+  enabled: Schema.Boolean,
+  blocked: CloudCollectionDisplaySchema,
+  whitelist: CloudCollectionDisplaySchema,
+  syncFailed: Schema.Boolean,
+  syncing: Schema.Boolean,
+  nowMs: Schema.Number,
+  wipeOpen: Schema.Boolean,
+  wipeDraft: Schema.String,
+  wiping: Schema.Boolean,
+  wipeError: Schema.NullOr(Schema.String),
+});
+
+function renderCollectionBlock(
+  h: Html.H<typeof CloudPaneMessage.Type>,
+  title: string,
+  enabled: boolean,
+  syncFailed: boolean,
+  block: CloudCollectionDisplay,
+  nowMs: number,
+) {
+  const statusLabel = syncFailed ? "Sync failed" : enabled ? "On" : "Off";
+  const statusState = syncFailed ? "error" : enabled ? "on" : "off";
+
+  const row = (label: string, value: string, state?: string) =>
+    h.div
+      .class(
+        cx(stylex.props(shellStyles.row, shellStyles.rowMeta), "xb-opt-row", "xb-opt-row-meta"),
+      )
+      .children(
+        h.span.class(cx(stylex.props(shellStyles.rowTitle), "xb-opt-row-title")).children(label),
+        h.span
+          .class(cx(stylex.props(shellStyles.rowValue), "xb-opt-row-value"))
+          .attr("data-state", state)
+          .children(value),
+      );
+
+  return h.div
+    .class("xb-opt-collection")
+    .children(
+      row(title, statusLabel, statusState),
+      row(
+        "Last synced",
+        formatSyncAge(
+          block.lastSyncAt !== undefined ? { lastSyncAt: block.lastSyncAt } : {},
+          nowMs,
+        ),
+      ),
+      row("Pending actions", String(block.pendingCount)),
+    );
+}
+
+export const CloudPane = Html.component({
+  name: "CloudPane",
+  props: Schema.Struct({
+    configured: Schema.Boolean,
+    initialEnabled: Schema.Boolean,
+    initialBlocked: CloudCollectionDisplaySchema,
+    initialWhitelist: CloudCollectionDisplaySchema,
+    nowMs: Schema.Number,
+  }),
+  model: CloudPaneModelSchema,
+  message: CloudPaneMessage,
+}).make({
+  init: ($) =>
+    $.set({
+      configured: $.props.configured,
+      enabled: $.props.initialEnabled,
+      blocked: $.props.initialBlocked,
+      whitelist: $.props.initialWhitelist,
+      syncFailed: false,
+      syncing: false,
+      nowMs: $.props.nowMs,
+      wipeOpen: false,
+      wipeDraft: "",
+      wiping: false,
+      wipeError: null,
+    }),
+  update: ($, message) =>
+    CloudPaneMessage.match(message, {
+      ToggledBackup: ({ checked }) =>
+        $.evolve({ enabled: checked, syncFailed: false }).run(
+          SetCloudBackupFlag.make({ enabled: checked }),
+        ),
+      ClickedSyncNow: () =>
+        $.model.syncing ? $.model : $.evolve({ syncing: true }).run(SyncCloudNow.make()),
+      CompletedSyncNow: ({ synced, blocked, whitelist, nowMs }) =>
+        $.evolve({
+          syncing: false,
+          syncFailed: false,
+          nowMs,
+          blocked: synced && blocked ? blocked : $.model.blocked,
+          whitelist: synced && whitelist ? whitelist : $.model.whitelist,
+        }),
+      FailedSyncNow: () => $.evolve({ syncing: false, syncFailed: true }),
+      ClickedOpenWipe: () =>
+        $.evolve({ wipeOpen: true, wipeError: null }).run(
+          HtmlCommand.focus(WipeInputRef, () => Component.noop),
+        ),
+      ClickedCancelWipe: () =>
+        $.evolve({ wipeOpen: false, wipeDraft: "", wipeError: null }).run(
+          HtmlCommand.focus(WipeButtonRef, () => Component.noop),
+        ),
+      PressedEscapeInWipe: () =>
+        $.model.wiping
+          ? $.model
+          : $.evolve({ wipeOpen: false, wipeDraft: "", wipeError: null }).run(
+              HtmlCommand.focus(WipeButtonRef, () => Component.noop),
+            ),
+      UpdatedWipeDraft: ({ value }) => $.evolve({ wipeDraft: value }),
+      ClickedConfirmWipe: () =>
+        $.evolve({ wiping: true, wipeError: null }).run(WipeCloudData.make()),
+      CompletedWipe: ({ pendingCount }) =>
+        $.evolve({
+          enabled: false,
+          wiping: false,
+          wipeOpen: false,
+          wipeDraft: "",
+          wipeError: null,
+          syncFailed: false,
+          blocked: { pendingCount },
+        }),
+      FailedWipe: ({ message: errorMessage }) =>
+        $.evolve({
+          wiping: false,
+          wipeError: `Wipe failed: ${errorMessage}`,
+        }),
+    }),
+  view: (h, model) => {
+    const header = h.div
+      .class(cx(stylex.props(shellStyles.paneHeader), "xb-opt-pane-header"))
+      .children(
+        h.h1.class(cx(stylex.props(shellStyles.paneHeaderH1))).children("Cloud backup"),
+        h.p.class(cx(stylex.props(shellStyles.paneHeaderP))).children(PANE_DESC),
+      );
+
+    if (!model.configured) {
+      return h.div
+        .class(cx(stylex.props(shellStyles.paneForm), "xb-opt-pane-form"))
+        .children(
+          header,
+          h.div
+            .class(cx(stylex.props(shellStyles.empty), "xb-opt-empty"))
+            .children(
+              h.p("Cloud backup isn't configured for this build."),
+              h.p
+                .class(cx(stylex.props(tableStyles.fieldCaption), "xb-opt-field-caption"))
+                .children("Neither your blocked list nor your whitelist is syncing."),
+            ),
+        );
+    }
+
+    const confirmReady =
+      !model.wiping && model.wipeDraft.trim().toUpperCase() === WIPE_CONFIRM_WORD;
+
+    return h.div.class(cx(stylex.props(shellStyles.paneForm), "xb-opt-pane-form")).children(
+      header,
+      h.div.class(cx(stylex.props(shellStyles.card), "xb-opt-card")).children(
+        Switch(h, {
+          props: { checked: model.enabled },
+          onToggle: ({ checked }) => CloudPaneMessage.ToggledBackup({ checked }),
+          view: (parts) =>
+            h.label
+              .class(cx(stylex.props(shellStyles.row), "xb-opt-row"))
+              .children(
+                h.span
+                  .class(cx(stylex.props(shellStyles.rowCopy), "xb-opt-row-copy"))
+                  .children(
+                    h.span
+                      .class(cx(stylex.props(shellStyles.rowTitle), "xb-opt-row-title"))
+                      .children("Back up blocked list and whitelist"),
+                    h.span
+                      .class(cx(stylex.props(shellStyles.rowCaption), "xb-opt-row-caption"))
+                      .children("One switch mirrors both lists to your Convex project."),
+                  ),
+                parts
+                  .root(
+                    h.button
+                      .class(cx(stylex.props(shellStyles.switchInput), "xb-opt-switch"))
+                      .attr("aria-label", "Back up blocked list and whitelist"),
+                  )
+                  .children(parts.thumb(h.span.class("xb-opt-switch-thumb"))),
+              ),
+        }),
+        renderCollectionBlock(
+          h,
+          "Blocked list",
+          model.enabled,
+          model.syncFailed,
+          model.blocked,
+          model.nowMs,
+        ),
+        renderCollectionBlock(
+          h,
+          "Whitelist",
+          model.enabled,
+          model.syncFailed,
+          model.whitelist,
+          model.nowMs,
+        ),
+        h.div.class(cx(stylex.props(shellStyles.row, shellStyles.rowLast), "xb-opt-row")).children(
+          Button(h, {
+            props: { disabled: model.syncing },
+            onPress: CloudPaneMessage.ClickedSyncNow(),
+          })
+            .class(cx(stylex.props(tableStyles.btn, tableStyles.btnSecondary), "xb-opt-btn"))
+            .attr("data-variant", "secondary")
+            .style({ minWidth: "96px" })
+            .children(model.syncing ? "Syncing…" : "Sync now"),
+        ),
+      ),
+      h.div
+        .class(
+          cx(
+            stylex.props(shellStyles.card, shellStyles.cardNext, shellStyles.cardDanger),
+            "xb-opt-card",
+          ),
+        )
+        .attr("data-danger", "true")
+        .children(
+          h.div
+            .class(cx(stylex.props(shellStyles.cardHeader), "xb-opt-card-header"))
+            .children(
+              h.h2
+                .class(cx(stylex.props(shellStyles.cardHeaderH2, shellStyles.cardHeaderH2Danger)))
+                .children("Danger zone"),
+            ),
+          h.p
+            .class(cx(stylex.props(shellStyles.dangerBody), "xb-opt-danger-body"))
+            .children(
+              "Permanently delete every account this owner has synced to the cloud. This cannot be undone and does not touch your local block/mute list or your cloud-mirrored whitelist. Turns cloud backup off.",
+            ),
+          h.div
+            .class(cx(stylex.props(shellStyles.dangerActions), "xb-opt-danger-actions"))
+            .children(
+              Button(h, { onPress: CloudPaneMessage.ClickedOpenWipe() })
+                .ref(WipeButtonRef)
+                .class(cx(stylex.props(tableStyles.btn, tableStyles.btnDanger), "xb-opt-btn"))
+                .attrs({
+                  "data-variant": "danger",
+                  "aria-expanded": String(model.wipeOpen),
+                })
+                .children("Wipe cloud data"),
+            ),
+          h.div
+            .class(cx(stylex.props(shellStyles.wipePanel), "xb-opt-wipe-panel"))
+            .attrs({
+              "data-open": String(model.wipeOpen),
+              inert: model.wipeOpen ? undefined : "",
+            })
+            .on("keydown", (event) =>
+              event.key === "Escape" ? CloudPaneMessage.PressedEscapeInWipe() : undefined,
+            )
+            .children(
+              h.p
+                .class(cx(stylex.props(tableStyles.fieldCaption), "xb-opt-field-caption"))
+                .children(`Type ${WIPE_CONFIRM_WORD} to confirm.`),
+              h.div.class(cx(stylex.props(shellStyles.wipeRow), "xb-opt-wipe-row")).children(
+                Input(h, {
+                  element: h.input.ref(WipeInputRef),
+                  props: { value: model.wipeDraft },
+                  onUpdate: ({ value }) => CloudPaneMessage.UpdatedWipeDraft({ value }),
+                })
+                  .class(cx(stylex.props(tableStyles.input), "xb-opt-input"))
+                  .attr("aria-label", "Type WIPE to confirm"),
+                Button(h, {
+                  props: { disabled: model.wiping },
+                  onPress: CloudPaneMessage.ClickedCancelWipe(),
+                })
+                  .class(cx(stylex.props(tableStyles.btn, tableStyles.btnSecondary), "xb-opt-btn"))
+                  .attr("data-variant", "secondary")
+                  .children("Cancel"),
+                Button(h, {
+                  props: { disabled: !confirmReady },
+                  onPress: CloudPaneMessage.ClickedConfirmWipe(),
+                })
+                  .class(cx(stylex.props(tableStyles.btn, tableStyles.btnDanger), "xb-opt-btn"))
+                  .attr("data-variant", "danger")
+                  .children("Confirm wipe"),
+              ),
+              h.p
+                .class(
+                  cx(
+                    stylex.props(tableStyles.fieldCaption, tableStyles.fieldCaptionDanger),
+                    "xb-opt-field-caption",
+                  ),
+                )
+                .attrs({
+                  hidden: model.wipeError === null ? "" : undefined,
+                  "data-tone": model.wipeError !== null ? "danger" : undefined,
+                })
+                .children(model.wipeError ?? ""),
+            ),
+        ),
+    );
+  },
+});

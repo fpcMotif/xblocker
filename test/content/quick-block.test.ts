@@ -2,13 +2,25 @@
 // scoped auto-confirm fallback, plus the VITE_QUICK_BLOCK_MODE flag resolution and the
 // index.ts wiring that bumps the rail session count on a single block).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Locator, Story, TestHost } from "@effect/ui/testing";
+import { HtmlPlay } from "@effect/ui/html/testing";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
 
+import { unmountOverlays } from "../../entrypoints/content/overlays.ts";
 import {
+  CursorConsoleActionsService,
+  CursorConsoleComponent,
+  CursorConsoleLayer,
+  CursorConsoleMessage,
   DEFAULT_QUICK_BLOCK_MODE,
+  ExecuteCursorAction,
   normalizeQuickBlockMode,
   QuickBlock,
   resolveQuickBlockMode,
+  WaitCursorFeedbackReset,
 } from "../../entrypoints/content/quick-block.ts";
+import { FEEDBACK_RESET_MS } from "../../entrypoints/content/ui-buttons.ts";
 import {
   createAnonymousTweetArticle,
   createTweetArticle,
@@ -16,13 +28,14 @@ import {
   installFetchStub,
   populateTweetPage,
 } from "../helpers/content-hooks.ts";
+import { makeNoopHtmlHostLayer } from "../helpers/service-fakes.ts";
 import {
   resetTestEnvironment,
   setDocumentCookie,
   setWindowLocation,
   storageFake,
 } from "../setup.ts";
-import { installManualTimers } from "../helpers/timers.ts";
+import { flushScheduler, installManualTimers } from "../helpers/timers.ts";
 
 // Mirrors AUTO_CONFIRM_WINDOW_MS in quick-block.ts (the sheet-watch expiry).
 const AUTO_CONFIRM_WINDOW = 2000;
@@ -109,9 +122,10 @@ describe("quick-block mode resolution", () => {
 describe("inline Cursor Console injection", () => {
   let qb: QuickBlock | null = null;
 
-  afterEach(() => {
+  afterEach(async () => {
     qb?.destroy();
     qb = null;
+    await unmountOverlays();
   });
 
   test("QB-10 injects a console only into replies, never the main tweet", () => {
@@ -211,27 +225,40 @@ describe("inline Cursor Console injection", () => {
   });
 
   test("QB-17 the whitelist button adds, reports duplicates, and surfaces write failures", async () => {
-    const reply = pageWithReply("spammer");
+    const timers = installManualTimers();
+    try {
+      const reply = pageWithReply("spammer");
 
-    qb = new QuickBlock({ mode: "inline" });
-    qb.scan();
-    const button = consoleButton(reply, "whitelist");
+      qb = new QuickBlock({ mode: "inline" });
+      qb.scan();
+      const button = consoleButton(reply, "whitelist");
 
-    button.click();
-    await settle();
-    expect(storageFake.data["whitelist"]).toEqual(["spammer"]);
+      button.click();
+      await settle();
+      await flushScheduler();
+      expect(storageFake.data["whitelist"]).toEqual(["spammer"]);
 
-    // The button debounces via its state machine; reset to idle to drive the next click.
-    button.dataset.state = "idle";
-    button.click();
-    await settle();
-    expect(document.querySelector('.xb-toast[data-type="warning"]')).not.toBeNull();
+      timers.flushUpTo(FEEDBACK_RESET_MS);
+      await flushScheduler();
+      expect(button.dataset.state).toBe("idle");
 
-    button.dataset.state = "idle";
-    storageFake.failNextGet = true;
-    button.click();
-    await settle();
-    expect(button.dataset.state).toBe("error");
+      button.click();
+      await settle();
+      await flushScheduler();
+      expect(document.querySelector('.xb-toast[data-type="warning"]')).not.toBeNull();
+
+      timers.flushUpTo(FEEDBACK_RESET_MS);
+      await flushScheduler();
+      expect(button.dataset.state).toBe("idle");
+
+      storageFake.failNextGet = true;
+      button.click();
+      await settle();
+      await flushScheduler();
+      expect(button.dataset.state).toBe("error");
+    } finally {
+      timers.uninstall();
+    }
   });
 
   test("QB-18 mount observes the DOM and injects into replies added later", async () => {
@@ -260,9 +287,10 @@ describe("inline Cursor Console injection", () => {
 describe("auto-confirm fallback", () => {
   let qb: QuickBlock | null = null;
 
-  afterEach(() => {
+  afterEach(async () => {
     qb?.destroy();
     qb = null;
+    await unmountOverlays();
   });
 
   test("QB-20 off mode arms nothing and confirms nothing", () => {
@@ -483,5 +511,71 @@ describe("index.ts wiring", () => {
 
     expect(hooks.getRail()).toBeNull();
     expect(hooks.getQuickBlock()).not.toBeNull();
+  });
+});
+
+describe("CursorConsoleComponent Story and Play", () => {
+  test("QB-40 Story covers action dispatch, busy reentry guard, and feedback reset timer", async () => {
+    const calls: string[] = [];
+    const actionsLayer = Layer.succeed(CursorConsoleActionsService, {
+      runAction: (action, username) =>
+        Effect.sync(() => {
+          calls.push(`${action}:${username}`);
+          return action !== "mute";
+        }),
+    });
+    const hostLayer = Layer.mergeAll(
+      actionsLayer,
+      makeNoopHtmlHostLayer().layer,
+      TestHost.layer(),
+      TestClock.layer(),
+    );
+    const appLayer = Layer.mergeAll(
+      hostLayer,
+      Layer.provideMerge(CursorConsoleLayer, actionsLayer),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const story = yield* Story.make(CursorConsoleComponent, {
+          username: "spammer",
+          theme: "light",
+        });
+
+        story.send(CursorConsoleMessage.ClickedAction({ action: "block" }));
+        expect(story.model.blockState).toBe("busy");
+
+        story.keepPending(ExecuteCursorAction);
+        story.send(CursorConsoleMessage.ClickedAction({ action: "block" }));
+        expect(story.pending).toHaveLength(1);
+
+        story.resolve(
+          ExecuteCursorAction,
+          CursorConsoleMessage.ActionCompleted({ action: "block", ok: true }),
+        );
+        expect(story.model.blockState).toBe("success");
+
+        story.resolve(
+          WaitCursorFeedbackReset,
+          CursorConsoleMessage.FeedbackReset({ action: "block" }),
+        );
+        expect(story.model.blockState).toBe("idle");
+
+        const play = yield* HtmlPlay.make(CursorConsoleComponent, {
+          username: "spammer",
+          theme: "dark",
+        });
+        yield* play.click(Locator.attr("aria-label", "Mute @spammer"));
+        yield* TestHost.settle;
+        expect(calls).toContain("mute:spammer");
+
+        yield* play.click(Locator.attr("aria-label", "Whitelist @spammer"));
+        yield* TestHost.settle;
+        expect(calls).toContain("whitelist:spammer");
+
+        yield* TestClock.adjust(FEEDBACK_RESET_MS);
+        yield* TestHost.settle;
+      }).pipe(Effect.scoped, Effect.provide(appLayer)),
+    );
   });
 });

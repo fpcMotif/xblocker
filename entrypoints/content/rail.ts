@@ -1,17 +1,20 @@
+import { Command, Component, Mount, type Renderer, UiSchema } from "@effect/ui";
+import { BrowserHost, Html } from "@effect/ui/html";
+import { Button } from "@effect/ui-kit";
+import { Context, Duration, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect";
+
 import {
   blockReplies,
   countConversationReplies,
-  getMaxReplies,
   isBatchRunning,
   isReplyArticle,
   muteReplies,
   type BatchProgress,
 } from "./actions";
-import { createActionButton, createLabeledActionButton, type LabeledActionButton } from "./buttons";
-import { createIcon } from "./icons";
 import { OPEN_OPTIONS_MESSAGE_TYPE } from "../lib/messaging";
-import { showWhitelistModal } from "./modal";
-import { TWEET_ARTICLE_SELECTOR } from "./x-dom";
+import { type DockPosition, StorageService } from "../lib/storage-service";
+import { renderUiIcon } from "../lib/ui-icons";
+import { showToast, showWhitelistModal } from "./overlays";
 import {
   computeRailY,
   exceedsJitter,
@@ -22,7 +25,13 @@ import {
   type Size,
 } from "./position";
 import { detectTheme } from "./theme";
-import { showToast } from "./toast";
+import {
+  ActionButtonStateSchema,
+  FEEDBACK_RESET_MS,
+  renderUiActionButton,
+  renderUiLabeledButton,
+} from "./ui-buttons";
+import { TWEET_ARTICLE_SELECTOR } from "./x-dom";
 
 export const DWELL_MS = 1000;
 export const COLLAPSE_GRACE_MS = 600;
@@ -36,39 +45,496 @@ export type RailStateName = "collapsed" | "tracking" | "settled";
 export type RailState = { state: RailStateName; rendered: Point; cursor: Point };
 
 export type ReplyRailOptions = {
-  // The rail pins itself settled while a bulk batch runs so its motion never fights the
-  // batch. Injectable so a test can drive the pinned branch without a live batch; defaults
-  // to the shared actions runner's flag.
   isBatchRunning?: () => boolean;
 };
 
-type DockPosition = Point;
+export const RailBatchKindSchema = Schema.Literals(["block", "mute"]);
+export type RailBatchKind = typeof RailBatchKindSchema.Type;
 
-function isDockPosition(value: unknown): value is DockPosition {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "x" in value &&
-    "y" in value &&
-    typeof value.x === "number" &&
-    typeof value.y === "number"
+export const RailFeedbackTargetSchema = Schema.Literals(["block", "mute", "whitelist", "settings"]);
+export type RailFeedbackTarget = typeof RailFeedbackTargetSchema.Type;
+
+export const BatchProgressSchema = Schema.Struct({
+  done: Schema.Number,
+  total: Schema.Number,
+});
+
+export const ReplyRailMessage = UiSchema.TaggedEnum({
+  ClickedBatch: { kind: RailBatchKindSchema },
+  ClickedWhitelist: {},
+  WhitelistOpened: {},
+  ClickedSettings: {},
+  SettingsCompleted: { ok: Schema.Boolean },
+  ExpandedFromPuck: {},
+  FeedbackReset: { target: RailFeedbackTargetSchema },
+  ReplyCountsLoaded: { count: Schema.Number },
+  RefreshCountsRequested: {},
+  LoadDockRequested: {},
+  BlockedIncremented: { by: Schema.Number },
+  BatchProgressUpdated: { progress: Schema.NullOr(BatchProgressSchema) },
+  BatchCompleted: {
+    kind: RailBatchKindSchema,
+    outcome: Schema.Literals(["ok", "refused", "failed", "aborted"]),
+    confirmed: Schema.Number,
+    skipped: Schema.Number,
+    unconfirmed: Schema.Number,
+  },
+  DragFinished: {
+    x: Schema.Number,
+    y: Schema.Number,
+  },
+});
+export type ReplyRailMessageType = typeof ReplyRailMessage.Type;
+
+export interface ReplyRailActionsShape {
+  readonly runBatch: (kind: RailBatchKind) => Stream.Stream<ReplyRailMessageType>;
+  readonly countReplies: () => Effect.Effect<number>;
+  readonly openWhitelist: () => Effect.Effect<void>;
+  readonly openSettings: () => Effect.Effect<boolean>;
+  readonly applyPosition: (position: DockPosition) => DockPosition | null;
+  readonly expandFromPuck: () => void;
+  readonly updateSide: () => void;
+  readonly isDestroyed: () => boolean;
+}
+
+export class ReplyRailActionsService extends Context.Service<
+  ReplyRailActionsService,
+  ReplyRailActionsShape
+>()("xblocker/ReplyRailActionsService") {}
+
+export class RefreshRailCounts extends Command.Service<RefreshRailCounts>()(
+  "xblocker/RefreshRailCounts",
+  {
+    args: {},
+    success: ReplyRailMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const storage = yield* StorageService;
+      const actions = yield* ReplyRailActionsService;
+      return () =>
+        Effect.gen(function* () {
+          const [settings, replyTotal] = yield* Effect.all([
+            storage.readSettings,
+            actions.countReplies(),
+          ]);
+          return ReplyRailMessage.ReplyCountsLoaded({
+            count: Math.min(replyTotal, settings.maxReplies),
+          });
+        });
+    }),
   );
 }
 
-function loadDockPosition(): Promise<DockPosition | null> {
-  return new Promise((resolve) => {
-    chrome.storage.local.get("dockPosition", (result) => {
-      const position: unknown = result?.dockPosition;
-      resolve(isDockPosition(position) ? position : null);
-    });
-  });
+class LoadRailDockPosition extends Command.Service<LoadRailDockPosition>()(
+  "xblocker/LoadRailDockPosition",
+  { args: {} },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const storage = yield* StorageService;
+      const actions = yield* ReplyRailActionsService;
+      return () =>
+        Effect.gen(function* () {
+          const position = yield* storage.readDockPosition;
+          if (position && !actions.isDestroyed()) {
+            actions.applyPosition(position);
+          }
+        });
+    }),
+  );
 }
 
-function saveDockPosition(position: DockPosition): void {
-  chrome.storage.local.set({ dockPosition: position }, () => {
-    console.log("Rail position saved");
-  });
+class SaveRailDockPosition extends Command.Service<SaveRailDockPosition>()(
+  "xblocker/SaveRailDockPosition",
+  {
+    args: { x: Schema.Number, y: Schema.Number },
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const storage = yield* StorageService;
+      return ({ x, y }) => storage.writeDockPosition({ x, y });
+    }),
+  );
 }
+
+export class OpenRailWhitelist extends Command.Service<OpenRailWhitelist>()(
+  "xblocker/OpenRailWhitelist",
+  {
+    args: {},
+    success: ReplyRailMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const actions = yield* ReplyRailActionsService;
+      return () => actions.openWhitelist().pipe(Effect.as(ReplyRailMessage.WhitelistOpened()));
+    }),
+  );
+}
+
+class ExpandRailFromPuck extends Command.Service<ExpandRailFromPuck>()(
+  "xblocker/ExpandRailFromPuck",
+  { args: {} },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const actions = yield* ReplyRailActionsService;
+      return () =>
+        Effect.sync(() => {
+          actions.expandFromPuck();
+        });
+    }),
+  );
+}
+
+export class OpenRailSettings extends Command.Service<OpenRailSettings>()(
+  "xblocker/OpenRailSettings",
+  {
+    args: {},
+    success: ReplyRailMessage,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const actions = yield* ReplyRailActionsService;
+      return () =>
+        actions.openSettings().pipe(Effect.map((ok) => ReplyRailMessage.SettingsCompleted({ ok })));
+    }),
+  );
+}
+
+export class RunRailBatch extends Command.Service<RunRailBatch>()("xblocker/RunRailBatch", {
+  args: { kind: RailBatchKindSchema },
+  stream: true,
+  success: ReplyRailMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const actions = yield* ReplyRailActionsService;
+      return ({ kind }) => actions.runBatch(kind);
+    }),
+  );
+}
+
+export const WaitRailFeedbackReset = Command.make(
+  "WaitRailFeedbackReset",
+  { args: { target: RailFeedbackTargetSchema } },
+  ({ target }) =>
+    Effect.sleep(Duration.millis(FEEDBACK_RESET_MS)).pipe(
+      Effect.as(ReplyRailMessage.FeedbackReset({ target })),
+    ),
+);
+
+export const ReplyRailLayer = Layer.mergeAll(
+  RefreshRailCounts.layer,
+  LoadRailDockPosition.layer,
+  SaveRailDockPosition.layer,
+  OpenRailWhitelist.layer,
+  ExpandRailFromPuck.layer,
+  OpenRailSettings.layer,
+  RunRailBatch.layer,
+);
+
+const RailDragMount = Mount.makeStream(
+  "RailDragMount",
+  { args: { isPuck: Schema.Boolean } },
+  (handle: HTMLButtonElement, { isPuck }) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const actions = yield* ReplyRailActionsService;
+        return Stream.callback<{
+          readonly _tag: "save";
+          readonly x: number;
+          readonly y: number;
+        }>((queue) =>
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              let dragging = false;
+              let offsetX = 0;
+              let offsetY = 0;
+              let downPoint: Point = { x: 0, y: 0 };
+
+              const onPointerDown = (event: PointerEvent) => {
+                if (dragging) return;
+                dragging = true;
+                downPoint = { x: event.clientX, y: event.clientY };
+                const railEl = handle.closest<HTMLElement>(".xb-rail");
+                const rect = railEl?.getBoundingClientRect();
+                offsetX = rect ? event.clientX - rect.left : 0;
+                offsetY = rect ? event.clientY - rect.top : 0;
+                if (typeof handle.setPointerCapture === "function") {
+                  handle.setPointerCapture(event.pointerId);
+                }
+              };
+
+              const onPointerMove = (event: PointerEvent) => {
+                if (!dragging) return;
+                actions.applyPosition({ x: event.clientX - offsetX, y: event.clientY - offsetY });
+              };
+
+              const onPointerEnd = (event: PointerEvent) => {
+                if (!dragging) return;
+                dragging = false;
+                if (typeof handle.releasePointerCapture === "function") {
+                  handle.releasePointerCapture(event.pointerId);
+                }
+                const saved = actions.applyPosition({
+                  x: event.clientX - offsetX,
+                  y: event.clientY - offsetY,
+                });
+                actions.updateSide();
+                if (saved) {
+                  Queue.offerUnsafe(queue, { _tag: "save", x: saved.x, y: saved.y });
+                }
+                if (
+                  isPuck &&
+                  event.type === "pointerup" &&
+                  !exceedsJitter(downPoint, { x: event.clientX, y: event.clientY })
+                ) {
+                  actions.expandFromPuck();
+                }
+              };
+
+              handle.addEventListener("pointerdown", onPointerDown);
+              handle.addEventListener("pointermove", onPointerMove);
+              handle.addEventListener("pointerup", onPointerEnd);
+              handle.addEventListener("pointercancel", onPointerEnd);
+
+              return () => {
+                handle.removeEventListener("pointerdown", onPointerDown);
+                handle.removeEventListener("pointermove", onPointerMove);
+                handle.removeEventListener("pointerup", onPointerEnd);
+                handle.removeEventListener("pointercancel", onPointerEnd);
+              };
+            }),
+            (cleanup) => Effect.sync(cleanup),
+          ),
+        );
+      }),
+    ),
+);
+
+const BumpOnIncrementMount = Mount.make(
+  "BumpOnIncrement",
+  { args: { bumpSeq: Schema.Number } },
+  (node: HTMLSpanElement, _initialArgs, changes) =>
+    Stream.runForEach(changes, ({ bumpSeq }) =>
+      Effect.sync(() => {
+        if (bumpSeq > 0 && typeof node.getBoundingClientRect === "function") {
+          node.dataset.bump = "false";
+          node.getBoundingClientRect();
+          node.dataset.bump = "true";
+        }
+      }),
+    ).pipe(Effect.as(Component.noop)),
+);
+
+export const ReplyRailPropsSchema = Schema.Struct({});
+
+const RAIL_FEEDBACK_FIELD = {
+  block: "blockState",
+  mute: "muteState",
+  whitelist: "whitelistState",
+  settings: "settingsState",
+} as const;
+
+export const ReplyRailComponent = Html.component({
+  name: "ReplyRailComponent",
+  props: ReplyRailPropsSchema,
+  model: Schema.Struct({
+    blockedCount: Schema.Number,
+    bumpSeq: Schema.Number,
+    replyCount: Schema.Number,
+    blockState: ActionButtonStateSchema,
+    muteState: ActionButtonStateSchema,
+    whitelistState: ActionButtonStateSchema,
+    settingsState: ActionButtonStateSchema,
+    activeBatch: Schema.NullOr(RailBatchKindSchema),
+    progress: Schema.NullOr(BatchProgressSchema),
+  }),
+  message: ReplyRailMessage,
+}).make({
+  init: () => ({
+    blockedCount: 0,
+    bumpSeq: 0,
+    replyCount: 0,
+    blockState: "idle" as const,
+    muteState: "idle" as const,
+    whitelistState: "idle" as const,
+    settingsState: "idle" as const,
+    activeBatch: null,
+    progress: null,
+  }),
+  update: {
+    ClickedBatch: ($, { kind }) => {
+      if ($.model.blockState !== "idle" || $.model.muteState !== "idle") {
+        return $.model;
+      }
+      return $.evolve({
+        activeBatch: kind,
+        progress: null,
+        blockState: kind === "block" ? ("busy" as const) : ("idle" as const),
+        muteState: kind === "mute" ? ("busy" as const) : ("idle" as const),
+      }).run(RunRailBatch.make({ kind }));
+    },
+    BatchProgressUpdated: ($, { progress }) => $.evolve({ progress }),
+    BatchCompleted: ($, { kind, outcome, confirmed }) => {
+      if (outcome === "aborted") {
+        return $.evolve({
+          activeBatch: null,
+          progress: null,
+          blockState: "idle" as const,
+          muteState: "idle" as const,
+        });
+      }
+      const nextState =
+        outcome === "failed" || outcome === "refused" ? ("error" as const) : ("success" as const);
+      const addedBlocked = kind === "block" && outcome === "ok" ? confirmed : 0;
+      return $.evolve({
+        activeBatch: null,
+        progress: null,
+        blockedCount: $.model.blockedCount + addedBlocked,
+        bumpSeq: addedBlocked > 0 ? $.model.bumpSeq + 1 : $.model.bumpSeq,
+        blockState: kind === "block" ? nextState : ("idle" as const),
+        muteState: kind === "mute" ? nextState : ("idle" as const),
+      }).run(WaitRailFeedbackReset.make({ target: kind }), RefreshRailCounts.make({}));
+    },
+    ClickedWhitelist: ($) => {
+      if ($.model.whitelistState !== "idle") {
+        return $.model;
+      }
+      return $.evolve({ whitelistState: "busy" as const }).run(OpenRailWhitelist.make({}));
+    },
+    WhitelistOpened: ($) =>
+      $.evolve({ whitelistState: "success" as const }).run(
+        WaitRailFeedbackReset.make({ target: "whitelist" }),
+      ),
+    ClickedSettings: ($) => {
+      if ($.model.settingsState !== "idle") {
+        return $.model;
+      }
+      return $.evolve({ settingsState: "busy" as const }).run(OpenRailSettings.make({}));
+    },
+    SettingsCompleted: ($, { ok }) =>
+      $.evolve({ settingsState: ok ? ("success" as const) : ("error" as const) }).run(
+        WaitRailFeedbackReset.make({ target: "settings" }),
+      ),
+    FeedbackReset: ($, { target }) => $.evolve({ [RAIL_FEEDBACK_FIELD[target]]: "idle" as const }),
+    ReplyCountsLoaded: ($, { count }) => $.evolve({ replyCount: count }),
+    RefreshCountsRequested: ($) => $.run(RefreshRailCounts.make({})),
+    LoadDockRequested: ($) => $.run(LoadRailDockPosition.make({})),
+    BlockedIncremented: ($, { by }) =>
+      $.evolve({
+        blockedCount: $.model.blockedCount + by,
+        bumpSeq: by > 0 ? $.model.bumpSeq + 1 : $.model.bumpSeq,
+      }),
+    ExpandedFromPuck: ($) => $.run(ExpandRailFromPuck.make({})),
+    DragFinished: ($, { x, y }) => $.run(SaveRailDockPosition.make({ x, y })),
+  },
+  view: (h, model) => {
+    const blockedText = String(model.blockedCount);
+    const emptyBlocked = model.blockedCount === 0;
+    const siblingLocked = model.activeBatch !== null;
+    const blockProgress = model.activeBatch === "block" ? model.progress : null;
+    const muteProgress = model.activeBatch === "mute" ? model.progress : null;
+
+    return h.div.style({ display: "contents" }).children(
+      Button(h)
+        .class("xb-puck")
+        .attrs({
+          "data-action": "drag",
+          "aria-label": `XBlocker — ${blockedText} blocked this session`,
+        })
+        .onMount(RailDragMount({ isPuck: true }).pipe(Mount.map(mapDragFinished)))
+        .on(
+          "keydown",
+          (event) =>
+            event.key === "Enter" || event.key === " "
+              ? ReplyRailMessage.ExpandedFromPuck()
+              : undefined,
+          { preventDefault: true },
+        )
+        .children(
+          renderUiIcon(h, "shield", 22),
+          h.span
+            .class("xb-puck-count")
+            .attrs(emptyBlocked ? { hidden: "" } : {})
+            .onMount(BumpOnIncrementMount({ bumpSeq: model.bumpSeq }))
+            .children(blockedText),
+        ),
+      h.div.class("xb-rail-body").children(
+        renderUiLabeledButton(h, {
+          action: "block",
+          icon: "block",
+          label: "Block all replies",
+          text: "Block all",
+          variant: "hero",
+          state: model.blockState,
+          count: model.replyCount,
+          disabled: siblingLocked && model.activeBatch !== "block",
+          progress: blockProgress,
+          onPress: ReplyRailMessage.ClickedBatch({ kind: "block" }),
+        }),
+        renderUiLabeledButton(h, {
+          action: "mute",
+          icon: "mute",
+          label: "Mute all replies",
+          text: "Mute all",
+          variant: "secondary",
+          state: model.muteState,
+          count: model.replyCount,
+          disabled: siblingLocked && model.activeBatch !== "mute",
+          progress: muteProgress,
+          onPress: ReplyRailMessage.ClickedBatch({ kind: "mute" }),
+        }),
+        h.div.class("xb-rail-footer").children(
+          h.div.class("xb-rail-footer-actions").children(
+            renderUiActionButton(h, {
+              action: "whitelist",
+              icon: "whitelist",
+              label: "Whitelist",
+              state: model.whitelistState,
+              onPress: ReplyRailMessage.ClickedWhitelist(),
+            }),
+            renderUiActionButton(h, {
+              action: "settings",
+              icon: "settings",
+              label: "Open XBlocker settings",
+              state: model.settingsState,
+              onPress: ReplyRailMessage.ClickedSettings(),
+            }),
+          ),
+          h.span
+            .class("xb-session")
+            .attrs({
+              title: "Blocked this session",
+              hidden: emptyBlocked ? "" : undefined,
+            })
+            .children(
+              renderUiIcon(h, "shield", 14),
+              h.span
+                .class("xb-session-count")
+                .onMount(BumpOnIncrementMount({ bumpSeq: model.bumpSeq }))
+                .children(blockedText),
+              "blocked",
+            ),
+          Button(h)
+            .class("xb-btn xb-rail-handle")
+            .attrs({
+              "data-action": "drag",
+              "aria-label": "Move XBlocker rail",
+              title: "Move XBlocker rail",
+            })
+            .onMount(RailDragMount({ isPuck: false }).pipe(Mount.map(mapDragFinished)))
+            .children(renderUiIcon(h, "drag", 16)),
+        ),
+      ),
+    );
+  },
+});
 
 export class ReplyRail {
   root: HTMLDivElement;
@@ -81,22 +547,13 @@ export class ReplyRail {
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
   private rafId: number | null = null;
   private homePos: DockPosition | null = null;
-  private blockedCount = 0;
-  // isReplyArticle re-queries every tweet article and heading in the document; at
-  // mousemove frequency over a long thread that is the rail's dominant cost. Verdicts
-  // only change when the reply region does, so cache per hovered article and recompute
-  // on article crossings.
   private lastArticle: Element | null = null;
   private lastArticleIsReply = false;
   private scrollRafId: number | null = null;
   private resizeRafId: number | null = null;
-  private blockButton: LabeledActionButton;
-  private muteButton: LabeledActionButton;
-  private sessionIndicator: HTMLSpanElement;
-  private sessionCount: HTMLSpanElement;
-  private puck: HTMLButtonElement;
-  private puckCount: HTMLSpanElement;
-  private activeButton: LabeledActionButton | null = null;
+  private destroyed = false;
+  private readonly scope: Scope.Closeable;
+  private readonly uiRoot: Renderer.Root<unknown, ReplyRailMessageType, Record<string, never>>;
   private readonly isBatchRunning: () => boolean;
 
   constructor(options: ReplyRailOptions = {}) {
@@ -108,117 +565,154 @@ export class ReplyRail {
     this.root.dataset.xbTheme = detectTheme();
     this.root.dataset.state = "collapsed";
     this.root.dataset.side = "right";
-    // "group" rather than "toolbar": the rail has no roving-tabindex arrow-key
-    // navigation between its buttons, so "toolbar" would overpromise a keyboard
-    // model the rail doesn't implement.
     this.root.setAttribute("role", "group");
     this.root.setAttribute("aria-label", "XBlocker reply actions");
     this.root.style.right = "16px";
     this.root.style.top = "30%";
 
-    // Collapsed surface: a single quiet puck carrying the session count.
-    const puck = document.createElement("button");
-    puck.type = "button";
-    puck.className = "xb-puck";
-    puck.dataset.action = "drag";
-    puck.appendChild(createIcon("shield", 22));
-    const puckCount = document.createElement("span");
-    puckCount.className = "xb-puck-count";
-    puck.appendChild(puckCount);
-    this.attachDrag(puck, () => this.expandFromPuck());
-    puck.addEventListener("keydown", (event) => {
-      // The puck's pointer handlers only cover drag + click-to-expand; a
-      // keyboard user reaches the rail's actions through this handler alone.
-      if (event.key !== "Enter" && event.key !== " ") {
-        return;
-      }
-      event.preventDefault();
-      this.expandFromPuck();
-    });
+    this.scope = Effect.runSync(Scope.make());
 
-    const body = document.createElement("div");
-    body.className = "xb-rail-body";
-
-    const handle = document.createElement("button");
-    handle.type = "button";
-    handle.className = "xb-btn xb-rail-handle";
-    handle.dataset.action = "drag";
-    handle.setAttribute("aria-label", "Move XBlocker rail");
-    handle.title = "Move XBlocker rail";
-    handle.appendChild(createIcon("drag", 16));
-    this.attachDrag(handle);
-
-    const blockButton = createLabeledActionButton({
-      action: "block",
-      icon: "block",
-      label: "Block all replies",
-      text: "Block all",
-      variant: "hero",
-      onClick: () => this.runBatch("block", this.blockButton),
-    });
-    const muteButton = createLabeledActionButton({
-      action: "mute",
-      icon: "mute",
-      label: "Mute all replies",
-      text: "Mute all",
-      variant: "secondary",
-      onClick: () => this.runBatch("mute", this.muteButton),
-    });
-
-    const footer = document.createElement("div");
-    footer.className = "xb-rail-footer";
-    const footerActions = document.createElement("div");
-    footerActions.className = "xb-rail-footer-actions";
-    const whitelistButton = createActionButton({
-      action: "whitelist",
-      icon: "whitelist",
-      label: "Whitelist",
-      onClick: () => {
-        showWhitelistModal();
+    const actionsLayer = Layer.succeed(ReplyRailActionsService, {
+      runBatch: (kind) => this.runBatchStream(kind),
+      countReplies: () => Effect.sync(() => countConversationReplies()),
+      openWhitelist: () => Effect.sync(() => showWhitelistModal()),
+      openSettings: () =>
+        Effect.promise(async () => {
+          try {
+            await chrome.runtime.sendMessage({ type: OPEN_OPTIONS_MESSAGE_TYPE });
+            return true;
+          } catch {
+            showToast("Open XBlocker settings from your browser's extensions menu.", "info");
+            return false;
+          }
+        }),
+      applyPosition: (position) => {
+        this.applyPosition(position);
+        return this.homePos;
       },
+      expandFromPuck: () => this.expandFromPuck(),
+      updateSide: () => this.updateSide(),
+      isDestroyed: () => this.destroyed,
     });
-    const settingsButton = createActionButton({
-      action: "settings",
-      icon: "settings",
-      label: "Open XBlocker settings",
-      onClick: async () => {
-        // A content script cannot call chrome.runtime.openOptionsPage itself, so ask the
-        // background worker to. If the worker is asleep or the channel is gone the send
-        // rejects — degrade to a toast that points at the settings page (honest about the
-        // failure) and let the button flip to its error state.
-        try {
-          await chrome.runtime.sendMessage({ type: OPEN_OPTIONS_MESSAGE_TYPE });
-        } catch (error) {
-          showToast("Open XBlocker settings from your browser's extensions menu.", "info");
-          throw error;
-        }
-      },
-    });
-    footerActions.append(whitelistButton, settingsButton);
 
-    const sessionIndicator = document.createElement("span");
-    sessionIndicator.className = "xb-session";
-    sessionIndicator.title = "Blocked this session";
-    sessionIndicator.appendChild(createIcon("shield", 14));
-    const sessionCount = document.createElement("span");
-    sessionCount.className = "xb-session-count";
-    sessionIndicator.append(sessionCount, "blocked");
-    footer.append(footerActions, sessionIndicator, handle);
+    const baseLayer = Layer.mergeAll(StorageService.layer, actionsLayer);
+    const appLayer = Layer.provideMerge(ReplyRailLayer, baseLayer);
 
-    body.append(blockButton, muteButton, footer);
-    this.root.append(puck, body);
+    this.uiRoot = Effect.runSync(
+      BrowserHost.mountEffect(ReplyRailComponent, {}, this.root, { head: false }).pipe(
+        Effect.provide(appLayer),
+        Scope.provide(this.scope),
+      ),
+    );
+  }
 
-    this.blockButton = blockButton;
-    this.muteButton = muteButton;
-    this.sessionIndicator = sessionIndicator;
-    this.sessionCount = sessionCount;
-    this.puck = puck;
-    this.puckCount = puckCount;
+  private runBatchStream(kind: RailBatchKind): Stream.Stream<ReplyRailMessageType> {
+    if (this.isBatchRunning()) {
+      showToast("A bulk action is already running. Wait for it to finish.", "info");
+      return Stream.make(
+        ReplyRailMessage.BatchCompleted({
+          kind,
+          outcome: "refused",
+          confirmed: 0,
+          skipped: 0,
+          unconfirmed: 0,
+        }),
+      );
+    }
 
-    this.updateSessionDisplays();
+    return Stream.unwrap(
+      Effect.sync(() => {
+        const run = kind === "block" ? blockReplies : muteReplies;
+        return Stream.callback<ReplyRailMessageType>((queue) =>
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              let cancelled = false;
+              void (async () => {
+                try {
+                  const summary = await run((progress) => {
+                    if (!cancelled && !this.destroyed) {
+                      Queue.offerUnsafe(queue, ReplyRailMessage.BatchProgressUpdated({ progress }));
+                    }
+                  });
+                  if (cancelled || this.destroyed) {
+                    return;
+                  }
+                  if (!summary) {
+                    Queue.offerUnsafe(
+                      queue,
+                      ReplyRailMessage.BatchCompleted({
+                        kind,
+                        outcome: "aborted",
+                        confirmed: 0,
+                        skipped: 0,
+                        unconfirmed: 0,
+                      }),
+                    );
+                    return;
+                  }
+                  if (summary.confirmed > 0) {
+                    const verb = kind === "block" ? "Blocked" : "Muted";
+                    const noun = summary.confirmed === 1 ? "reply" : "replies";
+                    const skipped = summary.skipped ? `, skipped ${summary.skipped}` : "";
+                    showToast(`${verb} ${summary.confirmed} ${noun}${skipped}`, "success");
+                    Queue.offerUnsafe(
+                      queue,
+                      ReplyRailMessage.BatchCompleted({
+                        kind,
+                        outcome: "ok",
+                        confirmed: summary.confirmed,
+                        skipped: summary.skipped,
+                        unconfirmed: summary.unconfirmed,
+                      }),
+                    );
+                  } else if (summary.unconfirmed > 0) {
+                    showToast(
+                      `Direct ${kind} failed. Please stay signed in to X and retry.`,
+                      "warning",
+                    );
+                    Queue.offerUnsafe(
+                      queue,
+                      ReplyRailMessage.BatchCompleted({
+                        kind,
+                        outcome: "failed",
+                        confirmed: 0,
+                        skipped: summary.skipped,
+                        unconfirmed: summary.unconfirmed,
+                      }),
+                    );
+                  } else {
+                    if (summary.skipped > 0) {
+                      const noun = summary.skipped === 1 ? "reply" : "replies";
+                      showToast(`Skipped ${summary.skipped} protected ${noun}`, "info");
+                    }
+                    Queue.offerUnsafe(
+                      queue,
+                      ReplyRailMessage.BatchCompleted({
+                        kind,
+                        outcome: "ok",
+                        confirmed: 0,
+                        skipped: summary.skipped,
+                        unconfirmed: 0,
+                      }),
+                    );
+                  }
+                } finally {
+                  Queue.endUnsafe(queue);
+                }
+              })();
+              return () => {
+                cancelled = true;
+              };
+            }),
+            (cancel) => Effect.sync(cancel),
+          ),
+        );
+      }),
+    );
   }
 
   mount(): void {
+    this.destroyed = false;
     if (!this.root.isConnected) {
       document.body.appendChild(this.root);
     }
@@ -230,15 +724,11 @@ export class ReplyRail {
     };
     this.applyTransform();
     this.refreshReplyCounts();
-    void loadDockPosition().then((position) => {
-      if (position) {
-        this.applyPosition(position);
-      }
-      return null;
-    });
+    this.uiRoot.send(ReplyRailMessage.LoadDockRequested());
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.cancelCollapse();
     this.stopFollowLoop();
     if (this.scrollRafId !== null && typeof window.cancelAnimationFrame === "function") {
@@ -250,6 +740,7 @@ export class ReplyRail {
       this.resizeRafId = null;
     }
     this.root.remove();
+    Effect.runSync(Scope.close(this.scope, Exit.void));
   }
 
   getState(): RailState {
@@ -261,28 +752,18 @@ export class ReplyRail {
   }
 
   incrementBlocked(by = 1): void {
-    this.blockedCount += by;
-    this.updateSessionDisplays();
-    if (by > 0) {
-      restartBump(this.puckCount);
-      restartBump(this.sessionCount);
-    }
+    if (this.destroyed) return;
+    this.uiRoot.send(ReplyRailMessage.BlockedIncremented({ by }));
   }
 
   setProgress(progress: BatchProgress | null): void {
-    const button = this.activeButton;
-    if (!button) {
-      return;
-    }
-    if (!progress || progress.total === 0) {
-      button.clearProgress();
-      return;
-    }
-    button.setProgress(progress.done, progress.total);
+    if (this.destroyed) return;
+    this.uiRoot.send(ReplyRailMessage.BatchProgressUpdated({ progress }));
   }
 
   refreshReplyCounts(): void {
-    void this.updateReplyCounts();
+    if (this.destroyed) return;
+    this.uiRoot.send(ReplyRailMessage.RefreshCountsRequested());
   }
 
   handleMouseMove(event: MouseEvent): void {
@@ -301,8 +782,6 @@ export class ReplyRail {
       return;
     }
 
-    // Ancestor-only walk: cheap enough for every mousemove. The document-wide
-    // modal check is deferred to the reply-hover branch below.
     if (isSuppressedTarget(target)) {
       this.collapseNow();
       return;
@@ -318,9 +797,6 @@ export class ReplyRail {
 
     const article = target.closest(TWEET_ARTICLE_SELECTOR);
     if (article && this.isReplyArticleCached(article)) {
-      // A page-level modal the cursor is not inside still owns the page: never
-      // expand beneath it. This is the only per-move document-wide query left,
-      // and it runs solely on reply hovers.
       if (hasOpenModalDialog()) {
         this.collapseNow();
         return;
@@ -331,8 +807,6 @@ export class ReplyRail {
         this.needAnchor = true;
         this.setState("tracking");
         this.startFollowLoop();
-        // The reply set grows as X streams more in; refresh the badge on each
-        // expansion so "Block all (n)" reflects what a batch would act on now.
         this.refreshReplyCounts();
       } else if (exceedsJitter(this.anchorPoint, this.cursor)) {
         this.anchorPoint = { ...this.cursor };
@@ -355,15 +829,13 @@ export class ReplyRail {
     if (event.key !== "Escape") {
       return;
     }
-    // One Escape closes one layer: while the whitelist modal has focus the key belongs to
-    // it, and the rail stays open so focus can return to the button that opened the modal.
     if (event.target instanceof Element && event.target.closest(".xb-modal-backdrop")) {
       return;
     }
     const focusWasInside = this.root.contains(document.activeElement);
     this.collapseNow();
     if (focusWasInside) {
-      this.puck.focus();
+      this.root.querySelector<HTMLButtonElement>(".xb-puck")?.focus();
     }
   }
 
@@ -371,8 +843,6 @@ export class ReplyRail {
     if (this.state === "collapsed") {
       return;
     }
-    // Coalesce to one clamp per frame: measure() forces a reflow, and scroll events
-    // fire far more often than the screen paints.
     if (typeof window.requestAnimationFrame !== "function") {
       this.clampToViewport();
       return;
@@ -386,8 +856,6 @@ export class ReplyRail {
     });
   }
 
-  /** Coalesced alongside handleScroll: a viewport resize can strand a dragged
-   *  (docked) rail off-screen on either axis, including while collapsed. */
   handleResize(): void {
     if (typeof window.requestAnimationFrame !== "function") {
       this.clampToViewport();
@@ -403,9 +871,6 @@ export class ReplyRail {
   }
 
   private clampToViewport(): void {
-    // Re-clamping the dock position covers both axes and every state
-    // (including collapsed, where the puck itself can strand off-screen)
-    // by reusing the same bounds math applyPosition already does for drags.
     if (this.homePos) {
       this.applyPosition(this.homePos);
     }
@@ -426,7 +891,6 @@ export class ReplyRail {
     return this.lastArticleIsReply;
   }
 
-  /** Advances motion and dwell by one frame. Deterministic for tests. */
   step(nowMs?: number): void {
     const now = nowMs ?? performance.now();
 
@@ -452,76 +916,6 @@ export class ReplyRail {
     this.applyTransform();
   }
 
-  private updateSessionDisplays(): void {
-    const count = this.blockedCount;
-    const text = String(count);
-    this.sessionCount.textContent = text;
-    this.puckCount.textContent = text;
-    const empty = count === 0;
-    this.sessionIndicator.hidden = empty;
-    this.puckCount.hidden = empty;
-    this.puck.setAttribute("aria-label", `XBlocker — ${text} blocked this session`);
-  }
-
-  private async updateReplyCounts(): Promise<void> {
-    const maxReplies = await getMaxReplies();
-    const count = Math.min(countConversationReplies(), maxReplies);
-    this.blockButton.setCount(count);
-    this.muteButton.setCount(count);
-  }
-
-  private async runBatch(kind: "block" | "mute", button: LabeledActionButton): Promise<void> {
-    // The runner is shared by every rail instance, and an SPA navigation mounts a fresh
-    // rail while a batch started on the previous thread is still running. That rail's
-    // sibling was never disabled, so refuse here: the runner's guard would return null
-    // and the button would paint a success for a batch that never ran.
-    if (this.isBatchRunning()) {
-      showToast("A bulk action is already running. Wait for it to finish.", "info");
-      throw new Error(`Batch ${kind} refused: another batch is running.`);
-    }
-    // Block-all and Mute-all act on the same reply set, so a second bulk click while one
-    // batch is in flight would hit the actions-layer runner's re-entry guard, return null, and
-    // (1) paint a false success check on the second button and (2) null activeButton, freezing
-    // the running batch's progress. Disable the sibling synchronously here — before the first
-    // await closes the re-entry window — and restore it in the finally so the early-return and
-    // thrown-failure paths both re-enable it (never leaving it stuck disabled).
-    const sibling = button === this.blockButton ? this.muteButton : this.blockButton;
-    sibling.disabled = true;
-    this.activeButton = button;
-    try {
-      const run = kind === "block" ? blockReplies : muteReplies;
-      const summary = await run((progress) => {
-        this.setProgress(progress);
-      });
-      this.setProgress(null);
-
-      if (!summary) {
-        return;
-      }
-      if (kind === "block") {
-        this.incrementBlocked(summary.confirmed);
-      }
-
-      if (summary.confirmed > 0) {
-        const verb = kind === "block" ? "Blocked" : "Muted";
-        const noun = summary.confirmed === 1 ? "reply" : "replies";
-        const skipped = summary.skipped ? `, skipped ${summary.skipped}` : "";
-        showToast(`${verb} ${summary.confirmed} ${noun}${skipped}`, "success");
-      } else if (summary.unconfirmed > 0) {
-        showToast(`Direct ${kind} failed. Please stay signed in to X and retry.`, "warning");
-        throw new Error(`Batch ${kind} failed.`);
-      } else if (summary.skipped > 0) {
-        const noun = summary.skipped === 1 ? "reply" : "replies";
-        showToast(`Skipped ${summary.skipped} protected ${noun}`, "info");
-      }
-    } finally {
-      sibling.disabled = false;
-      this.activeButton = null;
-      // The batch changed what remains actionable; update the "(n)" badges.
-      this.refreshReplyCounts();
-    }
-  }
-
   private updateSide(): void {
     const opensRight =
       this.homePos !== null && this.homePos.x + PUCK_SIZE / 2 < this.viewport().width / 2;
@@ -543,60 +937,6 @@ export class ReplyRail {
     this.root.style.right = "auto";
     this.root.style.left = `${x}px`;
     this.root.style.top = `${y}px`;
-  }
-
-  /** `onClick` fires on a pointerup that never moved past the jitter threshold — a
-   *  click, not a drag — so the puck can pass a keyboard-equivalent expand action. */
-  private attachDrag(handle: HTMLElement, onClick?: () => void): void {
-    let dragging = false;
-    let offsetX = 0;
-    let offsetY = 0;
-    let downPoint: Point = { x: 0, y: 0 };
-
-    handle.addEventListener("pointerdown", (event) => {
-      if (dragging) {
-        return;
-      }
-      dragging = true;
-      downPoint = { x: event.clientX, y: event.clientY };
-      const rect = this.root.getBoundingClientRect();
-      offsetX = event.clientX - rect.left;
-      offsetY = event.clientY - rect.top;
-      if (typeof handle.setPointerCapture === "function") {
-        handle.setPointerCapture(event.pointerId);
-      }
-    });
-
-    handle.addEventListener("pointermove", (event) => {
-      if (!dragging) {
-        return;
-      }
-      this.applyPosition({ x: event.clientX - offsetX, y: event.clientY - offsetY });
-    });
-
-    const finish = (event: PointerEvent) => {
-      if (!dragging) {
-        return;
-      }
-      dragging = false;
-      if (typeof handle.releasePointerCapture === "function") {
-        handle.releasePointerCapture(event.pointerId);
-      }
-      if (this.homePos) {
-        saveDockPosition(this.homePos);
-      }
-      this.updateSide();
-      // A cancelled gesture (e.g. the browser taking over the pointer) is never a click.
-      if (
-        onClick &&
-        event.type === "pointerup" &&
-        !exceedsJitter(downPoint, { x: event.clientX, y: event.clientY })
-      ) {
-        onClick();
-      }
-    };
-    handle.addEventListener("pointerup", finish);
-    handle.addEventListener("pointercancel", finish);
   }
 
   private expandFromPuck(): void {
@@ -627,6 +967,7 @@ export class ReplyRail {
     this.stopFollowLoop();
     this.anchorTime = null;
     this.needAnchor = false;
+    this.applyTransform();
   }
 
   private scheduleCollapse(): void {
@@ -688,10 +1029,8 @@ export class ReplyRail {
   }
 }
 
-function restartBump(element: HTMLElement): void {
-  element.dataset.bump = "false";
-  element.getBoundingClientRect();
-  element.dataset.bump = "true";
+function mapDragFinished(event: { readonly x: number; readonly y: number }): ReplyRailMessageType {
+  return ReplyRailMessage.DragFinished({ x: event.x, y: event.y });
 }
 
 function clampY(y: number, height: number, viewport: Size): number {
@@ -699,9 +1038,6 @@ function clampY(y: number, height: number, viewport: Size): number {
   return Math.min(Math.max(y, VIEWPORT_MARGIN), max);
 }
 
-// Ancestor-only checks (an editor, or the inside of a modal): safe to run on every
-// mousemove. The "a modal is open ANYWHERE" question needs a document-wide query, so
-// it lives in hasOpenModalDialog and is asked only before expanding over a reply.
 function isSuppressedTarget(target: Element): boolean {
   return (
     target.closest(

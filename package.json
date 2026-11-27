@@ -39,11 +39,16 @@
     "postinstall": "wxt prepare"
   },
   "dependencies": {
-    "convex": "^1.46.0"
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@7bff56b",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@7bff56b",
+    "convex": "^1.46.0",
+    "effect": "^4.1.6"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
     "@babel/plugin-syntax-typescript": "^8.0.3",
+    "@effect/ui-devtools": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-devtools@7bff56b",
+    "@effect/vitest": "^4.1.6",
     "@playwright/test": "1.65.1",
     "@stylexjs/stylex": "^0.19.1",
     "@stylexjs/unplugin": "^0.19.1",

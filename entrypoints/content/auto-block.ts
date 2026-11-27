@@ -23,7 +23,7 @@ import {
 import { classify } from "./spam-classifier";
 import { SETTINGS_KEY } from "../../packages/storage/chrome-storage";
 import { normalizeSettings, readSettings, type Settings } from "../../packages/storage/settings";
-import { showToast } from "./toast";
+import { showToast } from "./overlays";
 
 // A short pace between successive auto-blocks in one scan pass, mirroring the bulk
 // runner's own pacing philosophy (actions.ts's SCHEDULE_BASE_DELAY_MS) -- a burst of spam

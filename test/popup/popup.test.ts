@@ -2,12 +2,26 @@
 // moved to sync-engine (formatSyncAge, tested there as OC-01); the popup's sync-row
 // wiring lives in cloud-backup.test.ts (PU-CB-*).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
+import { Locator, Story, TestHost } from "@effect/ui/testing";
+import { Effect, Layer } from "effect";
 
+import { CloudSyncService } from "../../entrypoints/lib/cloud-sync-service.ts";
 import { ANIMATE_MS, type LiveNumberClock } from "../../entrypoints/lib/live-number.ts";
+import { LiveNumberClockService } from "../../entrypoints/lib/live-number-mount.ts";
+import { StorageService } from "../../entrypoints/lib/storage-service.ts";
 import { accountItemKey } from "../../packages/storage/blocked-store.ts";
+import {
+  PopupApp,
+  PopupCommandLayers,
+  PopupMessage,
+  RunAutoSync,
+  RunManualSync,
+} from "../../entrypoints/popup/app.ts";
 import {
   mountPopupIfPresent,
   renderPopup as renderPopupBase,
+  unmountPopup,
   type RenderPopupOptions,
 } from "../../entrypoints/popup/main.ts";
 import { resetTestEnvironment, storageFake } from "../setup.ts";
@@ -180,6 +194,10 @@ describe("popup stat strip", () => {
     expect(statValues()).toEqual(["0", "0", "0"]);
   });
 
+  afterEach(async () => {
+    await unmountPopup(document.body);
+  });
+
   test("PU-09 a block recorded while the popup is open updates the blocked/muted cards live", async () => {
     type ChangeListener = (changes: Record<string, { newValue?: unknown }>, area: string) => void;
     const listeners: ChangeListener[] = [];
@@ -193,11 +211,13 @@ describe("popup stat strip", () => {
     try {
       const { clock, frames, timeouts } = createFakeClock();
       await renderPopup(document.body, { clock });
+      await Bun.sleep(0);
       expect(statValues()).toEqual(["0", "0", "0"]);
 
       for (const listener of listeners) {
         listener({ blockedStats: { newValue: { accounts: 1, blocked: 1, muted: 0 } } }, "local");
       }
+      await Bun.sleep(0);
 
       // A real delta never repaints synchronously (see live-number.ts): it debounces
       // 100ms then animates 180ms. The blocked cell moved 0 -> 1 (one timeout); the
@@ -227,11 +247,13 @@ describe("popup stat strip", () => {
     try {
       const { clock, frames, timeouts } = createFakeClock();
       await renderPopup(document.body, { clock });
+      await Bun.sleep(0);
       expect(statValues()).toEqual(["0", "0", "0"]);
 
       for (const listener of listeners) {
         listener({ whitelist: { newValue: ["a", "b", "c"] } }, "local");
       }
+      await Bun.sleep(0);
 
       expect(timeouts).toHaveLength(1);
       timeouts[0]?.run();
@@ -250,27 +272,30 @@ describe("popup settings toggles", () => {
     resetTestEnvironment();
   });
 
-  function toggles(): HTMLInputElement[] {
-    return Array.from(document.querySelectorAll<HTMLInputElement>(".xb-switch"));
+  function toggles(): HTMLButtonElement[] {
+    return Array.from(document.querySelectorAll<HTMLButtonElement>(".xb-switch"));
+  }
+
+  function isChecked(toggle: HTMLButtonElement): boolean {
+    return toggle.getAttribute("aria-checked") === "true";
   }
 
   test("PU-10 reflects stored setting values on the toggles", async () => {
     seedSettings({ confirmDestructiveActions: false, protectWhitelist: false });
     await renderPopup(document.body);
-    // Order matches buildToggles: protect, confirm.
-    expect(toggles().map((toggle) => toggle.checked)).toEqual([false, false]);
+    expect(toggles().map(isChecked)).toEqual([false, false]);
   });
 
   test("PU-11 falls back to default settings when none are stored", async () => {
     await renderPopup(document.body);
-    expect(toggles().map((toggle) => toggle.checked)).toEqual([true, true]);
+    expect(toggles().map(isChecked)).toEqual([true, true]);
   });
 
   test("PU-12 toggling protectWhitelist persists the full settings object", async () => {
     await renderPopup(document.body);
     const [protectToggle] = toggles();
-    protectToggle!.checked = false;
-    protectToggle!.dispatchEvent(new Event("change", { bubbles: true }));
+    protectToggle!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Bun.sleep(0);
 
     expect(storageFake.data["settings"]).toEqual({
       confirmDestructiveActions: true,
@@ -286,8 +311,8 @@ describe("popup settings toggles", () => {
   test("PU-13 toggling confirmDestructiveActions persists the full settings object", async () => {
     await renderPopup(document.body);
     const [, confirmToggle] = toggles();
-    confirmToggle!.checked = false;
-    confirmToggle!.dispatchEvent(new Event("change", { bubbles: true }));
+    confirmToggle!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Bun.sleep(0);
 
     expect(storageFake.data["settings"]).toEqual({
       confirmDestructiveActions: false,
@@ -304,8 +329,8 @@ describe("popup settings toggles", () => {
     seedSettings({ keyboardMode: true, maxReplies: 75, autoBlockSpam: true });
     await renderPopup(document.body);
     const [protectToggle] = toggles();
-    protectToggle!.checked = false;
-    protectToggle!.dispatchEvent(new Event("change", { bubbles: true }));
+    protectToggle!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Bun.sleep(0);
 
     expect(storageFake.data["settings"]).toEqual({
       confirmDestructiveActions: true,
@@ -322,10 +347,210 @@ describe("popup settings toggles", () => {
     seedSettings({ maxReplies: 999 });
     await renderPopup(document.body);
     const [protectToggle] = toggles();
-    protectToggle!.checked = false;
-    protectToggle!.dispatchEvent(new Event("change", { bubbles: true }));
+    protectToggle!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Bun.sleep(0);
 
     expect(storedMaxReplies()).toBe(200);
+  });
+
+  test("PU-15b unmountPopup closes subscriptions cleanly and HtmlPlay drives Switch + Sync now", async () => {
+    type ChangeListener = (changes: Record<string, { newValue?: unknown }>, area: string) => void;
+    const listeners: ChangeListener[] = [];
+    Object.defineProperty(chrome.storage, "onChanged", {
+      configurable: true,
+      value: {
+        addListener: (fn: ChangeListener) => listeners.push(fn),
+        removeListener: (fn: ChangeListener) => {
+          const index = listeners.indexOf(fn);
+          if (index !== -1) listeners.splice(index, 1);
+        },
+      },
+    });
+    try {
+      await renderPopup(document.body);
+      await Bun.sleep(0);
+      expect(listeners).toHaveLength(2);
+      await unmountPopup(document.body);
+      expect(listeners).toHaveLength(0);
+    } finally {
+      Reflect.deleteProperty(chrome.storage, "onChanged");
+    }
+
+    const baseLayer = Layer.mergeAll(
+      StorageService.layer,
+      CloudSyncService.makeLayer(cloudTestOptions()),
+      LiveNumberClockService.layer,
+    );
+    const commandLayer = Layer.provideMerge(PopupCommandLayers, baseLayer);
+    const testLayer = Layer.mergeAll(commandLayer, TestHost.layer());
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(PopupApp, {
+          blocked: 4,
+          muted: 1,
+          whitelistCount: 2,
+          cloudBackupEnabled: false,
+          settings: {
+            protectWhitelist: true,
+            protectThreadAuthor: true,
+            protectResearchLinks: true,
+            confirmDestructiveActions: true,
+            keyboardMode: false,
+            maxReplies: 50,
+            autoBlockSpam: false,
+          },
+        });
+        yield* play.expect(Locator.text("Protect whitelist")).toExist();
+        yield* play
+          .expect(HtmlLocator.role("switch", { name: /Protect whitelist/ }))
+          .toHaveAttribute("aria-checked", "true");
+        yield* play.click(HtmlLocator.role("switch", { name: /Protect whitelist/ }));
+        yield* play
+          .expect(HtmlLocator.role("switch", { name: /Protect whitelist/ }))
+          .toHaveAttribute("aria-checked", "false");
+        yield* play.click(HtmlLocator.role("button", { name: /Open settings/ }));
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+  });
+
+  test("PU-15c Story handles null runManual result and duplicate sync clicks cleanly", async () => {
+    const nullCloudLayer = Layer.succeed(CloudSyncService, {
+      isBuildConfigured: Effect.succeed(true),
+      isInFlight: Effect.succeed(false),
+      runManual: Effect.succeed(null),
+      runAutoOnOpen: () => Effect.succeed({ state: "idle", detail: "Synced just now." }),
+      wipeCloud: Effect.succeed({ pendingCount: 0 }),
+      readDisplayState: () => Effect.succeed({ enabled: true, meta: {}, pendingCount: 0 }),
+    });
+    const commandLayer = Layer.provideMerge(
+      PopupCommandLayers,
+      Layer.mergeAll(StorageService.layer, nullCloudLayer, LiveNumberClockService.layer),
+    );
+    const testLayer = Layer.mergeAll(commandLayer, TestHost.layer());
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(PopupApp, {
+          blocked: 0,
+          muted: 0,
+          whitelistCount: 0,
+          cloudBackupEnabled: true,
+          settings: {
+            protectWhitelist: true,
+            protectThreadAuthor: true,
+            protectResearchLinks: true,
+            confirmDestructiveActions: true,
+            keyboardMode: false,
+            maxReplies: 50,
+            autoBlockSpam: false,
+          },
+        });
+        yield* play.click(HtmlLocator.role("button", { name: "Sync now" }));
+        yield* play.expect(Locator.text("Sync now")).toExist();
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
+
+    storageFake.data["cloudBackup"] = true;
+    const deferredManual = Promise.withResolvers<{ state: "idle"; detail: string }>();
+    await renderPopup(document.body, {
+      probeConfigured: async () => true,
+      loadAdapter: async () => ({
+        isConfigured: () => true,
+        push: async () => [],
+        pull: async () => deferredManual.promise.then(() => []),
+      }),
+    });
+    await Bun.sleep(0);
+    const syncBtn = document.querySelector<HTMLButtonElement>(".xb-sync-button")!;
+    syncBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Bun.sleep(0);
+    syncBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    deferredManual.resolve({ state: "idle", detail: "Synced just now." });
+    await Bun.sleep(0);
+    await unmountPopup(document.body);
+  });
+
+  test("PU-15d Story verifies auto-sync vs manual-sync guards and error states", async () => {
+    Effect.gen(function* () {
+      const story = yield* Story.make(PopupApp, {
+        blocked: 1,
+        muted: 0,
+        whitelistCount: 0,
+        cloudBackupEnabled: true,
+        settings: {
+          protectWhitelist: true,
+          protectThreadAuthor: true,
+          protectResearchLinks: true,
+          confirmDestructiveActions: true,
+          keyboardMode: false,
+          maxReplies: 50,
+          autoBlockSpam: false,
+        },
+      });
+      story.expectExact(RunAutoSync.make({ cloudBackupEnabled: true }));
+      story.send(PopupMessage.ClickedManualSync());
+      story.expectExact(RunAutoSync.make({ cloudBackupEnabled: true }), RunManualSync.make());
+      expect(story.model.manualSyncing).toBe(true);
+      expect(story.model.syncState).toBe("syncing");
+
+      story.send(PopupMessage.ClickedManualSync());
+      story.send(PopupMessage.ResolvedAutoUnconfigured());
+      story.send(PopupMessage.ResolvedAutoOff());
+      story.send(PopupMessage.StartedAutoSync());
+      story.send(PopupMessage.CompletedAutoSync({ state: "idle", detail: "Stale" }));
+      story.send(PopupMessage.FailedAutoSync());
+      expect(story.model.syncState).toBe("syncing");
+
+      story.resolve(
+        RunManualSync,
+        PopupMessage.CompletedManualSync({ state: "idle", detail: "OK" }),
+      );
+      expect(story.model.manualSyncing).toBe(false);
+      expect(story.model.syncState).toBe("idle");
+
+      story.send(PopupMessage.CompletedAutoSync({ state: "syncing", detail: "" }));
+      expect(story.model.syncState).toBe("idle");
+      story.send(PopupMessage.FailedAutoSync());
+      expect(story.model.syncState).toBe("error");
+      story.resolve(RunAutoSync, PopupMessage.ResolvedAutoOff());
+      expect(story.model.syncState).toBe("off");
+    }).pipe(Effect.scoped, Effect.runSync);
+
+    const failAutoLayer = Layer.succeed(CloudSyncService, {
+      isBuildConfigured: Effect.succeed(true),
+      isInFlight: Effect.succeed(false),
+      runManual: Effect.succeed(null),
+      runAutoOnOpen: () => Effect.fail(new Error("auto storage crash")),
+      wipeCloud: Effect.succeed({ pendingCount: 0 }),
+      readDisplayState: () => Effect.succeed({ enabled: true, meta: {}, pendingCount: 0 }),
+    });
+    const commandLayer = Layer.provideMerge(
+      PopupCommandLayers,
+      Layer.mergeAll(StorageService.layer, failAutoLayer, LiveNumberClockService.layer),
+    );
+    const testLayer = Layer.mergeAll(commandLayer, TestHost.layer());
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(PopupApp, {
+          blocked: 0,
+          muted: 0,
+          whitelistCount: 0,
+          cloudBackupEnabled: true,
+          settings: {
+            protectWhitelist: true,
+            protectThreadAuthor: true,
+            protectResearchLinks: true,
+            confirmDestructiveActions: true,
+            keyboardMode: false,
+            maxReplies: 50,
+            autoBlockSpam: false,
+          },
+        });
+        yield* play.expect(Locator.text("Sync failed. Try again.")).toExist();
+      }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
   });
 });
 
@@ -347,6 +572,7 @@ describe("popup footer", () => {
     document
       .querySelector<HTMLButtonElement>(".xb-footer-button")!
       .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await Bun.sleep(0);
 
     expect(calls).toBe(1);
   });

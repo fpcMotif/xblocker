@@ -18,8 +18,25 @@
 //   session blocked count, hidden while it is zero
 // - drag release persists the APPLIED position as dockPosition
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Locator, Story, TestHost } from "@effect/ui/testing";
+import { HtmlPlay } from "@effect/ui/html/testing";
+import { Effect, Layer, Stream } from "effect";
+import { TestClock } from "effect/testing";
 
-import { ReplyRail } from "../../entrypoints/content/rail.ts";
+import { unmountOverlays } from "../../entrypoints/content/overlays.ts";
+import {
+  OpenRailSettings,
+  OpenRailWhitelist,
+  RefreshRailCounts,
+  ReplyRail,
+  ReplyRailActionsService,
+  ReplyRailComponent,
+  ReplyRailLayer,
+  ReplyRailMessage,
+  RunRailBatch,
+  WaitRailFeedbackReset,
+} from "../../entrypoints/content/rail.ts";
+import { FEEDBACK_RESET_MS } from "../../entrypoints/content/ui-buttons.ts";
 import {
   actionCalls,
   appendDiscoverMoreSection,
@@ -28,7 +45,13 @@ import {
   populateTweetPage,
   RELATIONSHIP_LOOKUP_PATH,
 } from "../helpers/content-hooks.ts";
-import { installManualTimers, settleMicrotasks, type ManualTimers } from "../helpers/timers.ts";
+import { makeFakeStorageService, makeNoopHtmlHostLayer } from "../helpers/service-fakes.ts";
+import {
+  flushScheduler,
+  installManualTimers,
+  settleMicrotasks,
+  type ManualTimers,
+} from "../helpers/timers.ts";
 import {
   resetTestEnvironment,
   setDocumentCookie,
@@ -42,13 +65,14 @@ let rail: ReplyRail | null = null;
 async function mountRail(): Promise<ReplyRail> {
   rail = new ReplyRail();
   rail.mount();
-  await settleMicrotasks();
+  await flushScheduler();
   return rail;
 }
 
-afterEach(() => {
+afterEach(async () => {
   rail?.destroy();
   rail = null;
+  await unmountOverlays();
 });
 
 function getRailRoot(): HTMLElement {
@@ -143,6 +167,7 @@ async function driveBatch(manual: ManualTimers, rounds = 24): Promise<void> {
     manual.flushUpTo(DRIVE_BATCH_FLUSH_CEILING_MS);
   }
   await settleMicrotasks(30);
+  await flushScheduler();
 }
 
 describe("rail anatomy", () => {
@@ -254,24 +279,27 @@ describe("session counter and on-button progress", () => {
     await mountRail();
   });
 
-  test("RA-04 incrementBlocked reveals and updates the session indicator, defaulting to one", () => {
+  test("RA-04 incrementBlocked reveals and updates the session indicator, defaulting to one", async () => {
     const mounted = rail!;
     expect(getSessionIndicator().hidden).toBe(true);
 
     mounted.incrementBlocked();
+    await flushScheduler();
     expect(getSessionCount()).toBe("1");
     expect(getSessionIndicator().hidden).toBe(false);
 
     mounted.incrementBlocked(4);
+    await flushScheduler();
     expect(getSessionCount()).toBe("5");
   });
 
-  test("RA-05 setProgress is a no-op while no batch owns a button", () => {
+  test("RA-05 setProgress is a no-op while no batch owns a button", async () => {
     const mounted = rail!;
     const block = getRailButton("Block all replies");
 
     mounted.setProgress({ done: 1, total: 4 });
     mounted.setProgress(null);
+    await flushScheduler();
 
     expect(block.hasAttribute("data-progress")).toBe(false);
     expect(getButtonText("Block all replies")).toBe("Block all");
@@ -305,7 +333,9 @@ describe("rail batch actions", () => {
     const blockButton = getRailButton("Block all replies");
 
     blockButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await flushScheduler();
     await settleMicrotasks(30);
+    await flushScheduler();
     // After the first reply (1 of 3) the button shows a live readout + fill.
     expect(getButtonText("Block all replies")).toBe("1 / 3");
     expect(blockButton.dataset["progress"]).toBe("true");
@@ -316,6 +346,7 @@ describe("rail batch actions", () => {
 
     manual!.flushUpTo(250);
     await settleMicrotasks(30);
+    await flushScheduler();
     expect(getButtonText("Block all replies")).toBe("2 / 3");
 
     await driveBatch(manual!);
@@ -424,7 +455,9 @@ describe("rail batch actions", () => {
     const muteButton = getRailButton("Mute all replies");
 
     blockButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await flushScheduler();
     await settleMicrotasks(30);
+    await flushScheduler();
     // The block batch owns the page: the sibling mute button is disabled.
     expect(getButtonText("Block all replies")).toBe("1 / 3");
     expect(muteButton.disabled).toBe(true);
@@ -432,12 +465,13 @@ describe("rail batch actions", () => {
     // A concurrent mute click (the bug's trigger) must do nothing: no busy/success
     // paint on mute, and the running block batch keeps advancing its own progress.
     muteButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await settleMicrotasks(30);
+    await flushScheduler();
     expect(muteButton.dataset["state"]).toBe("idle");
     expect(muteButton.hasAttribute("data-progress")).toBe(false);
 
     manual!.flushUpTo(250);
     await settleMicrotasks(30);
+    await flushScheduler();
     expect(getButtonText("Block all replies")).toBe("2 / 3");
 
     await driveBatch(manual!);
@@ -467,13 +501,16 @@ describe("rail batch actions", () => {
     populateTweetPage(["alice", "bob"]);
     fetchStub = installFetchStub(() => ({ ok: true, status: 200 }));
     getRailButton("Block all replies").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await flushScheduler();
     await settleMicrotasks(30);
 
     rail!.destroy();
     await mountRail();
     const muteButton = getRailButton("Mute all replies");
     muteButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await flushScheduler();
     await settleMicrotasks(30);
+    await flushScheduler();
 
     expect(muteButton.dataset["state"]).toBe("error");
     expect(queryToast()?.textContent).toContain("already running");
@@ -496,15 +533,11 @@ describe("rail batch actions", () => {
     fetchStub = installFetchStub(() => ({ ok: true, status: 200 }));
 
     getRailButton("Block all replies").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    // The shared runner's `running` flag flips synchronously, before its first await, so
-    // the default isBatchRunning() already observes it here -- no settle needed.
+    await flushScheduler();
     const hover = new MouseEvent("mousemove", { bubbles: true, clientX: 300, clientY: 400 });
     reply.dispatchEvent(hover);
     rail!.handleMouseMove(hover);
 
-    // A real batch is mid-flight. If the default fell back to a stub reporting "never
-    // running", this hover over a genuine reply article would expand the rail to
-    // "tracking"; the real default pins it collapsed instead.
     expect(rail!.getState().state).toBe("collapsed");
 
     await driveBatch(manual!);
@@ -528,7 +561,7 @@ describe("whitelist and settings buttons", () => {
 
   test("RA-10 whitelist button opens the whitelist modal", async () => {
     getRailButton("Whitelist").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await settleMicrotasks();
+    await flushScheduler();
 
     const modal = document.getElementById("xblocker-modal");
     expect(modal).toBeTruthy();
@@ -537,8 +570,6 @@ describe("whitelist and settings buttons", () => {
   });
 
   test("RA-11 settings button asks the background worker to open the options page", async () => {
-    // A content script cannot call openOptionsPage; it messages the worker. sendMessage is
-    // absent from the shared chrome fake, so install a capturing one for this case.
     const runtime = chrome.runtime as { sendMessage?: (message: unknown) => Promise<unknown> };
     const messages: unknown[] = [];
     runtime.sendMessage = (message) => {
@@ -549,10 +580,9 @@ describe("whitelist and settings buttons", () => {
       getRailButton("Open XBlocker settings").dispatchEvent(
         new MouseEvent("click", { bubbles: true }),
       );
-      await settleMicrotasks();
+      await flushScheduler();
 
       expect(messages).toEqual([{ type: "xb-open-options" }]);
-      // No fallback toast on the happy path; the button completes in its success state.
       expect(queryToast()).toBeNull();
       expect(getRailButton("Open XBlocker settings").dataset["state"]).toBe("success");
     } finally {
@@ -567,14 +597,13 @@ describe("whitelist and settings buttons", () => {
       getRailButton("Open XBlocker settings").dispatchEvent(
         new MouseEvent("click", { bubbles: true }),
       );
-      await settleMicrotasks();
+      await flushScheduler();
 
       const toast = queryToast();
       expect(toast?.textContent).toContain(
         "Open XBlocker settings from your browser's extensions menu.",
       );
       expect(toast?.dataset["type"]).toBe("info");
-      // The send rejected, so the button honestly reflects the failure.
       expect(getRailButton("Open XBlocker settings").dataset["state"]).toBe("error");
     } finally {
       delete runtime.sendMessage;
@@ -599,6 +628,7 @@ describe("drag persistence and stored positions", () => {
     expect(root.style.right).toBe("auto");
 
     handle.dispatchEvent(pointerEvent("pointerup", 40, 100));
+    await flushScheduler();
     expect(storageFake.data["dockPosition"]).toEqual({ x: 40, y: 100 });
     expect(storageFake.setCalls).toHaveLength(1);
   });
@@ -625,6 +655,7 @@ describe("drag persistence and stored positions", () => {
 
     handle.dispatchEvent(pointerEvent("pointermove", 40, 100));
     handle.dispatchEvent(pointerEvent("pointerup", 40, 100));
+    await flushScheduler();
 
     expect(root.style.left).toBe(leftBefore);
     expect(root.style.top).toBe(topBefore);
@@ -657,6 +688,7 @@ describe("session count survives collapse", () => {
     mounted.incrementBlocked();
     mounted.incrementBlocked();
     mounted.incrementBlocked();
+    await flushScheduler();
     expect(getSessionCount()).toBe("4");
 
     mounted.handleKeydown(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -664,5 +696,149 @@ describe("session count survives collapse", () => {
     expect(getRailRoot().dataset["state"]).toBe("collapsed");
     expect(getPuckCount().textContent).toBe("4");
     expect(getPuckCount().hidden).toBe(false);
+  });
+});
+
+describe("ReplyRailComponent Story, Play, and #52 scoped teardown", () => {
+  test("RA-30 Story covers batch stream progress, feedback reset, whitelist, and settings", async () => {
+    const fakeStorage = makeFakeStorageService();
+    let settingsOk = true;
+    const actionsLayer = Layer.succeed(ReplyRailActionsService, {
+      runBatch: (kind) =>
+        Stream.make(
+          ReplyRailMessage.BatchProgressUpdated({ progress: { done: 1, total: 2 } }),
+          ReplyRailMessage.BatchCompleted({
+            kind,
+            outcome: "ok",
+            confirmed: 2,
+            skipped: 0,
+            unconfirmed: 0,
+          }),
+        ),
+      countReplies: () => Effect.succeed(2),
+      openWhitelist: () => Effect.void,
+      openSettings: () => Effect.sync(() => settingsOk),
+      applyPosition: (position) => position,
+      expandFromPuck: () => {},
+      updateSide: () => {},
+      isDestroyed: () => false,
+    });
+    const hostLayer = Layer.mergeAll(
+      fakeStorage.layer,
+      actionsLayer,
+      makeNoopHtmlHostLayer().layer,
+      TestHost.layer(),
+      TestClock.layer(),
+    );
+    const appLayer = Layer.mergeAll(
+      hostLayer,
+      Layer.provideMerge(ReplyRailLayer, Layer.mergeAll(fakeStorage.layer, actionsLayer)),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const story = yield* Story.make(ReplyRailComponent, {});
+        story.send(ReplyRailMessage.ClickedBatch({ kind: "block" }));
+        expect(story.model.activeBatch).toBe("block");
+
+        story.keepPending(RunRailBatch);
+        story.send(ReplyRailMessage.ClickedBatch({ kind: "mute" }));
+        expect(story.model.activeBatch).toBe("block");
+
+        story.next(
+          RunRailBatch,
+          ReplyRailMessage.BatchProgressUpdated({ progress: { done: 1, total: 2 } }),
+        );
+        expect(story.model.progress).toEqual({ done: 1, total: 2 });
+
+        story.next(
+          RunRailBatch,
+          ReplyRailMessage.BatchCompleted({
+            kind: "block",
+            outcome: "ok",
+            confirmed: 2,
+            skipped: 0,
+            unconfirmed: 0,
+          }),
+        );
+        story.end(RunRailBatch);
+        expect(story.model.blockedCount).toBe(2);
+        expect(story.model.blockState).toBe("success");
+
+        story.resolve(WaitRailFeedbackReset, ReplyRailMessage.FeedbackReset({ target: "block" }));
+        story.resolve(RefreshRailCounts, ReplyRailMessage.ReplyCountsLoaded({ count: 0 }));
+        expect(story.model.blockState).toBe("idle");
+
+        story.send(ReplyRailMessage.ClickedWhitelist());
+        story.keepPending(OpenRailWhitelist);
+        story.send(ReplyRailMessage.ClickedWhitelist());
+        story.resolve(OpenRailWhitelist, ReplyRailMessage.WhitelistOpened());
+        expect(story.model.whitelistState).toBe("success");
+        story.resolve(
+          WaitRailFeedbackReset,
+          ReplyRailMessage.FeedbackReset({ target: "whitelist" }),
+        );
+        expect(story.model.whitelistState).toBe("idle");
+
+        settingsOk = false;
+        story.send(ReplyRailMessage.ClickedSettings());
+        story.keepPending(OpenRailSettings);
+        story.send(ReplyRailMessage.ClickedSettings());
+        story.resolve(OpenRailSettings, ReplyRailMessage.SettingsCompleted({ ok: false }));
+        expect(story.model.settingsState).toBe("error");
+        story.resolve(
+          WaitRailFeedbackReset,
+          ReplyRailMessage.FeedbackReset({ target: "settings" }),
+        );
+        expect(story.model.settingsState).toBe("idle");
+
+        story.send(ReplyRailMessage.FeedbackReset({ target: "mute" }));
+        expect(story.model.muteState).toBe("idle");
+
+        const play = yield* HtmlPlay.make(ReplyRailComponent, {});
+        yield* play.click(Locator.attr("aria-label", "Block all replies"));
+        yield* TestHost.settle;
+        yield* play.click(Locator.attr("aria-label", "Whitelist"));
+        yield* TestHost.settle;
+        yield* TestClock.adjust(FEEDBACK_RESET_MS);
+        yield* TestHost.settle;
+      }).pipe(Effect.scoped, Effect.provide(appLayer)),
+    );
+  });
+
+  test("RA-31 (#52) destroying ReplyRail mid-batch closes its Scope and stops leaked UI updates", async () => {
+    resetTestEnvironment();
+    setDocumentCookie("ct0=test-csrf-token");
+    const manual = installManualTimers();
+    const fetchStub = installFetchStub(() => ({ ok: true, status: 200 }));
+    try {
+      populateTweetPage(["alice", "bob"]);
+      const rail1 = await mountRail();
+      const firstRoot = rail1.root;
+      const firstBlock = getRailButton("Block all replies");
+
+      firstBlock.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await flushScheduler();
+      await settleMicrotasks(30);
+      await flushScheduler();
+      expect(getButtonText("Block all replies")).toBe("1 / 2");
+
+      rail1.destroy();
+      expect(firstRoot.isConnected).toBe(false);
+
+      rail = new ReplyRail();
+      rail.mount();
+      await flushScheduler();
+
+      await driveBatch(manual);
+
+      expect(getSessionCount()).toBe("0");
+      expect(getButtonText("Block all replies")).toBe("Block all");
+      expect(getRailButton("Block all replies").dataset["state"]).toBe("idle");
+      expect(queryToast()).toBeNull();
+    } finally {
+      fetchStub.uninstall();
+      manual.uninstall();
+    }
   });
 });

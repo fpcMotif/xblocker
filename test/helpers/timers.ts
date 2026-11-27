@@ -68,3 +68,23 @@ export async function settleMicrotasks(rounds = 12): Promise<void> {
     await Promise.resolve();
   }
 }
+
+export async function flushScheduler(rounds = 3): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.addEventListener(
+        "message",
+        () => {
+          channel.port1.close();
+          channel.port2.close();
+          resolve();
+        },
+        { once: true },
+      );
+      channel.port1.start();
+      channel.port2.postMessage(null);
+    });
+    await settleMicrotasks(4);
+  }
+}

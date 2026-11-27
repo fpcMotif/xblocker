@@ -4,7 +4,7 @@ import {
   XB_LIGHT_TOKENS,
   XB_TONE_TOKENS,
 } from "../lib/design-tokens";
-import { MODAL_EXIT_MS } from "./modal";
+import { MODAL_EXIT_MS } from "./overlays";
 import { TWEET_ARTICLE_SELECTOR } from "./x-dom";
 
 const STYLE_ID = "xblocker-styles";

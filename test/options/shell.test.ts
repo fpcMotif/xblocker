@@ -1,385 +1,435 @@
-// Catalog: OS-* (options page shell: rail, hash routing, version footer, mount guard).
-// The "cloud" route is deliberately NOT exercised here — rendering it triggers cloud.ts's
-// lazy `import("./lib/convex-sync")`, and this file must never cause the REAL
-// convex-sync module (live deployment URL, real HTTP client) to load in tests.
-// cloud.test.ts injects the pane's cloud ports and is the one place that exercises that
-// route, including through this same shell (via renderOptions' `cloud` opt).
+import { Router } from "@effect/ui";
+import { HtmlPlay } from "@effect/ui/html/testing";
+import { Locator, Story, TestHost } from "@effect/ui/testing";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Effect, Layer } from "effect";
 
-import { mountOptionsIfPresent, renderOptions } from "../../entrypoints/options/main.ts";
-import { WHITELIST_KEY } from "../../packages/storage/chrome-storage.ts";
-import { settleMicrotasks } from "../helpers/timers.ts";
-import { resetTestEnvironment, storageFake } from "../setup.ts";
+import { LiveNumberClockService } from "../../entrypoints/lib/live-number-mount.ts";
+import {
+  LoadOptionsPane,
+  OptionsApp,
+  OptionsMessage,
+  routeIdFromHash,
+} from "../../entrypoints/options/app.ts";
+import {
+  mountOptionsIfPresent,
+  renderOptions,
+  unmountOptions,
+} from "../../entrypoints/options/main.ts";
+import { CloudPaneLayer } from "../../entrypoints/options/panes/cloud.ts";
+import { GeneralPaneLayer } from "../../entrypoints/options/panes/general.ts";
+import { WhitelistPaneLayer } from "../../entrypoints/options/panes/whitelist.ts";
+import { OPTIONS_ROUTES, OptionsRoute, routeFromId } from "../../entrypoints/options/routes.ts";
+import { blockedStore } from "../../packages/storage/blocked-store.ts";
+import {
+  SYNC_META_KEY,
+  WHITELIST_SYNC_META_KEY,
+  type CloudAdapter,
+} from "../../packages/sync/sync-engine.ts";
+import { CLOUD_BACKUP_KEY, storageSet } from "../../packages/storage/chrome-storage.ts";
+import {
+  makeFakeCloudSyncService,
+  makeFakeStorageService,
+  makeNoopHtmlHostLayer,
+  makeOptionsClockLayer,
+} from "../helpers/service-fakes.ts";
+import { resetTestEnvironment } from "../setup.ts";
 
-function navLink(route: string): HTMLAnchorElement {
-  const link = document.querySelector<HTMLAnchorElement>(`.xb-opt-nav-item[data-route="${route}"]`);
-  if (!link) throw new Error(`nav link for "${route}" not found`);
-  return link;
+async function settleAsync(): Promise<void> {
+  await Bun.sleep(20);
 }
 
-function clickNav(route: string): void {
-  navLink(route).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+function navLink(id: string): HTMLAnchorElement {
+  const link = document.querySelector<HTMLAnchorElement>(`.xb-opt-nav-item[data-route="${id}"]`);
+  if (!link) throw new Error(`no nav link for route "${id}"`);
+  return link;
 }
 
 function contentPane(): HTMLElement {
   const el = document.querySelector<HTMLElement>(".xb-opt-content");
-  if (!el) throw new Error("content pane not found");
+  if (!el) throw new Error("no .xb-opt-content");
   return el;
 }
 
-function activeRoute(): string | undefined {
-  const active = document.querySelector<HTMLAnchorElement>('.xb-opt-nav-item[aria-current="page"]');
-  return active?.dataset["route"];
+function installFakeStorageOnChanged() {
+  const listeners: Array<() => void> = [];
+  Object.defineProperty(chrome.storage, "onChanged", {
+    configurable: true,
+    value: {
+      addListener: (fn: () => void) => listeners.push(fn),
+      removeListener: (fn: () => void) => {
+        const idx = listeners.indexOf(fn);
+        if (idx !== -1) listeners.splice(idx, 1);
+      },
+    },
+  });
+  return {
+    listeners,
+    uninstall: () => Reflect.deleteProperty(chrome.storage, "onChanged"),
+  };
 }
 
-describe("options shell", () => {
-  beforeEach(() => {
-    resetTestEnvironment();
-  });
+describe("routeIdFromHash and routeFromId", () => {
+  test("OS-01 normalizes empty, slash-prefixed, valid, and unknown hashes and round-trips every route id", () => {
+    expect(routeIdFromHash(undefined)).toBe("general");
+    expect(routeIdFromHash("")).toBe("general");
+    expect(routeIdFromHash("#")).toBe("general");
+    expect(routeIdFromHash("#/")).toBe("general");
+    expect(routeIdFromHash("#whitelist")).toBe("whitelist");
+    expect(routeIdFromHash("#/blocked-log")).toBe("blocked-log");
+    expect(routeIdFromHash("#bogus")).toBe("general");
 
-  test("OS-01 renders the rail (brand + 5 nav items) with General active by default", async () => {
-    await renderOptions(document.body);
-
-    expect(document.querySelector(".xb-opt-brand-name")?.textContent).toBe("XBlocker");
-    expect(
-      Array.from(document.querySelectorAll<HTMLElement>(".xb-opt-nav-item")).map(
-        (el) => el.dataset["route"],
-      ),
-    ).toEqual(["general", "whitelist", "blocked-log", "cloud", "about"]);
-    expect(activeRoute()).toBe("general");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("General");
-  });
-
-  test("OS-02 injects the stylesheet exactly once across renders", async () => {
-    await renderOptions(document.body);
-    await renderOptions(document.body);
-    expect(document.querySelectorAll("#xblocker-options-styles")).toHaveLength(1);
-  });
-
-  test("OS-03 replaces the whole shell on re-render (no duplicate roots)", async () => {
-    await renderOptions(document.body);
-    await renderOptions(document.body);
-    expect(document.querySelectorAll(".xb-opt-root")).toHaveLength(1);
-  });
-
-  test("OS-04b a hash change from browser back or forward switches the pane and the tab title", async () => {
-    await renderOptions(document.body);
-
-    window.location.hash = "#about";
-    window.dispatchEvent(new Event("hashchange"));
-    await settleMicrotasks();
-
-    expect(activeRoute()).toBe("about");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("About");
-    expect(document.title).toBe("About · XBlocker settings");
-  });
-
-  describe("pane enter animation", () => {
-    type AnimateCall = { keyframes: unknown; options: unknown };
-    const prototype = HTMLElement.prototype as { animate?: unknown };
-    const originalAnimate = Object.getOwnPropertyDescriptor(prototype, "animate");
-    const originalMatchMedia = window.matchMedia;
-    let calls: AnimateCall[] = [];
-
-    function stubAnimate(): void {
-      calls = [];
-      Object.defineProperty(prototype, "animate", {
-        configurable: true,
-        writable: true,
-        value(keyframes: unknown, options: unknown) {
-          calls.push({ keyframes, options });
-        },
-      });
-    }
-
-    function stubReducedMotion(reduced: boolean): void {
-      window.matchMedia = (query: string) => {
-        const list = originalMatchMedia.call(window, query);
-        Object.defineProperty(list, "matches", {
-          configurable: true,
-          value: reduced && query.includes("prefers-reduced-motion"),
-        });
-        return list;
-      };
-    }
-
-    afterEach(() => {
-      if (originalAnimate) Object.defineProperty(prototype, "animate", originalAnimate);
-      else delete prototype.animate;
-      window.matchMedia = originalMatchMedia;
-    });
-
-    test("OS-04c a route switch fades the pane in for 200 ms, but the first mount does not", async () => {
-      stubAnimate();
-      stubReducedMotion(false);
-      await renderOptions(document.body);
-      expect(calls).toHaveLength(0);
-
-      clickNav("about");
-      await settleMicrotasks();
-
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.options).toMatchObject({ duration: 200 });
-    });
-
-    test("OS-04d reduced motion skips the pane fade", async () => {
-      stubAnimate();
-      stubReducedMotion(true);
-      await renderOptions(document.body);
-
-      clickNav("about");
-      await settleMicrotasks();
-
-      expect(calls).toHaveLength(0);
-      expect(contentPane().querySelector("h1")?.textContent).toBe("About");
-    });
-
-    test("OS-04e a browser without element.animate still switches panes", async () => {
-      delete prototype.animate;
-      Object.defineProperty(prototype, "animate", { configurable: true, value: undefined });
-      await renderOptions(document.body);
-
-      clickNav("about");
-      await settleMicrotasks();
-
-      expect(contentPane().querySelector("h1")?.textContent).toBe("About");
-    });
-  });
-
-  test("OS-04 clicking a nav item switches the pane, updates aria-current and the URL hash", async () => {
-    await renderOptions(document.body);
-
-    clickNav("whitelist");
-    await settleMicrotasks();
-    expect(activeRoute()).toBe("whitelist");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("Whitelist");
-    expect(window.location.hash).toBe("#whitelist");
-
-    clickNav("blocked-log");
-    await settleMicrotasks();
-    expect(activeRoute()).toBe("blocked-log");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("Blocked log");
-
-    clickNav("about");
-    await settleMicrotasks();
-    expect(activeRoute()).toBe("about");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("About");
-
-    clickNav("general");
-    await settleMicrotasks();
-    expect(activeRoute()).toBe("general");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("General");
-  });
-
-  test("OS-05 an initial #whitelist hash deep-links straight to that pane", async () => {
-    window.location.hash = "#whitelist";
-    await renderOptions(document.body);
-    expect(activeRoute()).toBe("whitelist");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("Whitelist");
-  });
-
-  test("OS-06 an unrecognized hash falls back to General", async () => {
-    window.location.hash = "#not-a-real-route";
-    await renderOptions(document.body);
-    expect(activeRoute()).toBe("general");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("General");
-  });
-
-  test("OS-07 clicking the already-active nav item is a no-op", async () => {
-    await renderOptions(document.body);
-    expect(() => clickNav("general")).not.toThrow();
-    await settleMicrotasks();
-    expect(activeRoute()).toBe("general");
-    expect(document.querySelectorAll(".xb-opt-content h1")).toHaveLength(1);
-  });
-
-  test("OS-08 navigating away unsubscribes the outgoing pane's storage watcher", async () => {
-    type ChangeListener = (changes: Record<string, unknown>, area: string) => void;
-    const listeners: ChangeListener[] = [];
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- install a runtime onChanged fake the static chrome typings don't model.
-    const chromeStorage = chrome.storage as unknown as Record<string, unknown>;
-    const originalOnChanged = chromeStorage["onChanged"];
-    chromeStorage["onChanged"] = {
-      addListener: (fn: ChangeListener) => listeners.push(fn),
-      removeListener: (fn: ChangeListener) => {
-        const index = listeners.indexOf(fn);
-        if (index !== -1) listeners.splice(index, 1);
-      },
-    };
-    try {
-      await renderOptions(document.body);
-      // General's pane subscribes exactly one settings-change listener on mount.
-      expect(listeners).toHaveLength(1);
-
-      clickNav("whitelist");
-      await settleMicrotasks();
-      expect(listeners).toHaveLength(0);
-    } finally {
-      chromeStorage["onChanged"] = originalOnChanged;
-    }
-  });
-
-  test("OS-09 the pinned version reads chrome.runtime.getManifest when present, and is blank otherwise", async () => {
-    await renderOptions(document.body);
-    expect(document.querySelector(".xb-opt-version")?.textContent).toBe("");
-
-    (chrome.runtime as { getManifest?: () => { version: string } }).getManifest = () => ({
-      version: "9.9.9",
-    });
-    try {
-      await renderOptions(document.body);
-      expect(document.querySelector(".xb-opt-version")?.textContent).toBe("v9.9.9");
-    } finally {
-      delete (chrome.runtime as { getManifest?: () => { version: string } }).getManifest;
-    }
-  });
-
-  test("OS-10 a second navigation started before the first resolves wins; the stale pane never lands in the DOM", async () => {
-    await renderOptions(document.body);
-
-    clickNav("whitelist");
-    clickNav("blocked-log");
-    await settleMicrotasks();
-
-    expect(activeRoute()).toBe("blocked-log");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("Blocked log");
-    expect(document.querySelectorAll(".xb-opt-content h1")).toHaveLength(1);
-  });
-
-  test("OS-13 a superseded navigation that finishes loading late must never overwrite the winning pane's DOM", async () => {
-    await renderOptions(document.body);
-
-    // Hold back whitelist's WHITELIST_KEY read so its navigation is still in flight
-    // (mid-Promise.all) when a second, faster navigation completes and wins.
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- reinstalling chrome.storage.local.get as a runtime interceptor the static chrome typings don't model.
-    const storageLocal = chrome.storage.local as unknown as Record<string, unknown>;
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- same runtime-interceptor cast as above, narrowed to the get() signature.
-    const originalGet = storageLocal["get"] as (
-      keys: unknown,
-      callback: (items?: Record<string, unknown>) => void,
-    ) => void;
-    let releaseWhitelistGet: (() => void) | undefined;
-    storageLocal["get"] = (keys: unknown, callback: (items?: Record<string, unknown>) => void) => {
-      if (keys === WHITELIST_KEY) {
-        releaseWhitelistGet = () => originalGet(keys, callback);
-        return;
-      }
-      originalGet(keys, callback);
-    };
-
-    try {
-      clickNav("whitelist"); // starts loading; its WHITELIST_KEY read is held back indefinitely
-      await settleMicrotasks();
-
-      clickNav("blocked-log"); // a newer navigation that fully resolves before whitelist's held read fires
-      await settleMicrotasks();
-
-      expect(activeRoute()).toBe("blocked-log");
-      expect(contentPane().querySelector("h1")?.textContent).toBe("Blocked log");
-
-      releaseWhitelistGet?.();
-      await settleMicrotasks();
-
-      // The stale whitelist navigation resolving after the fact must not clobber the
-      // pane that already won — it never reached `content` at all.
-      expect(activeRoute()).toBe("blocked-log");
-      expect(contentPane().querySelector("h1")?.textContent).toBe("Blocked log");
-      expect(document.querySelectorAll(".xb-opt-content h1")).toHaveLength(1);
-    } finally {
-      storageLocal["get"] = originalGet;
-    }
-  });
-
-  test("OS-14 a pane whose loader rejects shows an inline error state, and clicking its nav item again retries", async () => {
-    await renderOptions(document.body);
-
-    // blockedStore.list()'s underlying read rejects (rather than degrading to undefined)
-    // on a failed chrome.storage.local.get — see blocked-store.ts's readKey.
-    storageFake.failNextGet = true;
-    clickNav("blocked-log");
-    await settleMicrotasks();
-
-    expect(activeRoute()).toBe("blocked-log");
-    expect(contentPane().querySelector("h1")).toBeNull();
-    expect(contentPane().textContent).toContain("Couldn't load this page.");
-    const retryLink = contentPane().querySelector<HTMLAnchorElement>(".xb-opt-link-row");
-    expect(retryLink?.textContent).toBe("Try again");
-
-    // Re-entry guard must be reset: navigating to the same route again is not a no-op.
-    clickNav("blocked-log");
-    await settleMicrotasks();
-
-    expect(activeRoute()).toBe("blocked-log");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("Blocked log");
-  });
-
-  test("OS-15 the error state's retry link re-navigates to the same route", async () => {
-    await renderOptions(document.body);
-
-    storageFake.failNextGet = true;
-    clickNav("blocked-log");
-    await settleMicrotasks();
-
-    contentPane()
-      .querySelector<HTMLAnchorElement>(".xb-opt-link-row")
-      ?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    await settleMicrotasks();
-
-    expect(activeRoute()).toBe("blocked-log");
-    expect(contentPane().querySelector("h1")?.textContent).toBe("Blocked log");
-  });
-
-  test("OS-16 a rapid double-navigate away from a pane ends on the final route with the earlier pane's listeners torn down", async () => {
-    type ChangeListener = (changes: Record<string, unknown>, area: string) => void;
-    const listeners: ChangeListener[] = [];
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- install a runtime onChanged fake the static chrome typings don't model.
-    const chromeStorage = chrome.storage as unknown as Record<string, unknown>;
-    const originalOnChanged = chromeStorage["onChanged"];
-    chromeStorage["onChanged"] = {
-      addListener: (fn: ChangeListener) => listeners.push(fn),
-      removeListener: (fn: ChangeListener) => {
-        const index = listeners.indexOf(fn);
-        if (index !== -1) listeners.splice(index, 1);
-      },
-    };
-    try {
-      await renderOptions(document.body);
-      // General's pane subscribes exactly one settings-change listener on mount.
-      expect(listeners).toHaveLength(1);
-
-      clickNav("whitelist");
-      clickNav("blocked-log");
-      await settleMicrotasks();
-
-      expect(activeRoute()).toBe("blocked-log");
-      expect(contentPane().querySelector("h1")?.textContent).toBe("Blocked log");
-      expect(document.querySelectorAll(".xb-opt-content h1")).toHaveLength(1);
-      // The pane mounted before this double-navigate (General) is fully torn down.
-      expect(listeners).toHaveLength(0);
-    } finally {
-      chromeStorage["onChanged"] = originalOnChanged;
+    for (const entry of OPTIONS_ROUTES) {
+      expect(routeFromId(entry.id)._tag).toBe(entry.id);
     }
   });
 });
 
-describe("mountOptionsIfPresent", () => {
+describe("OptionsApp Story and Play", () => {
+  test("OS-02 drives navigation, stale-load rejection, retry recovery, and hashchange state transitions", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const story = yield* Story.make(OptionsApp, {
+          initialRouteId: "general",
+          initialPane: {
+            _tag: "general",
+            settings: {
+              protectWhitelist: true,
+              protectThreadAuthor: true,
+              protectResearchLinks: true,
+              confirmDestructiveActions: true,
+              keyboardMode: false,
+              maxReplies: 50,
+              autoBlockSpam: false,
+            },
+          },
+          initialError: false,
+          version: "1.2.3",
+        });
+
+        story.send(OptionsMessage.ClickedNavItem({ routeId: "general" }));
+        expect(story.pending).toHaveLength(0);
+
+        story.send(OptionsMessage.ClickedNavItem({ routeId: "whitelist" }));
+        story.expectExact(Router.Push, LoadOptionsPane);
+        story.resolve(Router.Push, "navigated");
+
+        story.send(
+          OptionsMessage.LoadedPane({
+            routeId: "general",
+            pane: { _tag: "about", version: "0" },
+          }),
+        );
+        expect(story.model.pane?._tag).toBe("general");
+
+        story.resolve(
+          LoadOptionsPane,
+          OptionsMessage.LoadedPane({
+            routeId: "whitelist",
+            pane: { _tag: "whitelist", entries: ["alice"], confirmRequired: true },
+          }),
+        );
+        expect(story.model.pane?._tag).toBe("whitelist");
+
+        story.send(OptionsMessage.HashChanged({ routeId: "about" }));
+        story.resolve(Router.Push, "navigated");
+        story.resolve(LoadOptionsPane, OptionsMessage.FailedPane({ routeId: "about" }));
+        expect(story.model.loadError).toBe(true);
+
+        story.send(OptionsMessage.ClickedNavItem({ routeId: "about" }));
+        story.resolve(
+          LoadOptionsPane,
+          OptionsMessage.LoadedPane({
+            routeId: "about",
+            pane: { _tag: "about", version: "1.2.3" },
+          }),
+        );
+        expect(story.model.loadError).toBe(false);
+
+        story.send(OptionsMessage.HashChanged({ routeId: "about" }));
+        expect(story.pending).toHaveLength(0);
+
+        story.send(OptionsMessage.RouteChanged({ route: OptionsRoute.about() }));
+        expect(story.pending).toHaveLength(0);
+
+        story.send(OptionsMessage.RouteChanged({ route: OptionsRoute.cloud() }));
+        story.expectExact(LoadOptionsPane);
+        story.resolve(
+          LoadOptionsPane,
+          OptionsMessage.LoadedPane({
+            routeId: "cloud",
+            pane: {
+              _tag: "cloud",
+              configured: false,
+              enabled: false,
+              blocked: { pendingCount: 0 },
+              whitelist: { pendingCount: 0 },
+              nowMs: 1000,
+            },
+          }),
+        );
+        expect(story.model.activeRouteId).toBe("cloud");
+
+        story.send(OptionsMessage.ClickedRetry());
+        story.send(OptionsMessage.FailedPane({ routeId: "general" }));
+        expect(story.model.loadError).toBe(false);
+        story.resolve(LoadOptionsPane, OptionsMessage.FailedPane({ routeId: "cloud" }));
+        expect(story.model.loadError).toBe(true);
+
+        story.send(OptionsMessage.RouteChanged({ route: OptionsRoute.cloud() }));
+        story.resolve(LoadOptionsPane, OptionsMessage.FailedPane({ routeId: "cloud" }));
+        expect(story.model.loadError).toBe(true);
+
+        story.send(OptionsMessage.HashChanged({ routeId: "cloud" }));
+        story.resolve(
+          LoadOptionsPane,
+          OptionsMessage.LoadedPane({
+            routeId: "cloud",
+            pane: {
+              _tag: "cloud",
+              configured: false,
+              enabled: false,
+              blocked: { pendingCount: 0 },
+              whitelist: { pendingCount: 0 },
+              nowMs: 1000,
+            },
+          }),
+        );
+        expect(story.model.loadError).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
+    );
+  });
+
+  test("OS-02b HtmlPlay handles null initial pane before load completes", async () => {
+    const fakeStorage = makeFakeStorageService();
+    const fakeCloud = makeFakeCloudSyncService();
+    const baseLayer = Layer.mergeAll(
+      fakeStorage.layer,
+      fakeCloud.layer,
+      makeOptionsClockLayer(),
+      LiveNumberClockService.layer,
+      makeNoopHtmlHostLayer().layer,
+      Router.memory({ routes: OptionsRoute, url: "/about" }),
+      TestHost.layer(),
+    );
+    const commandLayer = Layer.mergeAll(
+      LoadOptionsPane.layer,
+      GeneralPaneLayer,
+      WhitelistPaneLayer,
+      CloudPaneLayer,
+    );
+    const appLayer = Layer.mergeAll(baseLayer, Layer.provideMerge(commandLayer, baseLayer));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(OptionsApp, {
+          initialRouteId: "about",
+          initialPane: null,
+          initialError: false,
+          version: null,
+        });
+        yield* play.expect(Locator.text("XBlocker")).toExist();
+        const router = yield* Router.Router;
+        yield* router.push(OptionsRoute.general());
+        yield* TestHost.settle;
+      }).pipe(Effect.scoped, Effect.provide(appLayer)),
+    );
+  });
+});
+
+describe("Options shell BrowserHost integration", () => {
   beforeEach(() => {
     resetTestEnvironment();
   });
 
-  test("OS-11 auto-renders into #app when present", async () => {
+  afterEach(async () => {
+    await unmountOptions(document.body);
+  });
+
+  test("OS-03 renders shell chrome, manifest version, active nav state, configured/unconfigured cloud pane, and document.title", async () => {
+    chrome.runtime.getManifest = () => ({
+      manifest_version: 3,
+      name: "XBlocker",
+      version: "2.5.0",
+    });
+    const fakeAdapter: CloudAdapter = {
+      isConfigured: () => true,
+      push: async () => [],
+      pull: async () => [],
+    };
+    await blockedStore.record({ handle: "sample_user", kind: "block", source: "reply-bar" });
+    await storageSet({
+      [CLOUD_BACKUP_KEY]: true,
+      [SYNC_META_KEY]: { lastSyncAt: 11_000 },
+      [WHITELIST_SYNC_META_KEY]: { lastSyncAt: 11_000 },
+    });
+
+    await renderOptions(document.body, {
+      cloud: {
+        probeConfigured: async () => true,
+        loadAdapter: async () => fakeAdapter,
+        now: () => 12_000,
+      },
+    });
+
+    expect(document.querySelector(".xb-opt-version")?.textContent).toBe("v2.5.0");
+    expect(navLink("general").getAttribute("aria-current")).toBe("page");
+    expect(document.title).toBe("General · XBlocker settings");
+
+    navLink("whitelist").click();
+    await settleAsync();
+    expect(window.location.hash).toBe("#whitelist");
+    expect(navLink("whitelist").getAttribute("aria-current")).toBe("page");
+    expect(document.title).toBe("Whitelist · XBlocker settings");
+
+    navLink("blocked-log").click();
+    await settleAsync();
+    expect(window.location.hash).toBe("#blocked-log");
+    expect(navLink("blocked-log").getAttribute("aria-current")).toBe("page");
+    expect(document.title).toBe("Blocked log · XBlocker settings");
+
+    window.location.hash = "#about";
+    window.dispatchEvent(new Event("hashchange"));
+    await settleAsync();
+    expect(navLink("about").getAttribute("aria-current")).toBe("page");
+    expect(document.title).toBe("About · XBlocker settings");
+
+    navLink("cloud").click();
+    await settleAsync();
+    expect(contentPane().textContent).toContain("Cloud backup");
+    expect(contentPane().textContent).toContain("Synced just now.");
+
+    await storageSet({
+      [SYNC_META_KEY]: {},
+      [WHITELIST_SYNC_META_KEY]: {},
+    });
+    await unmountOptions(document.body);
+    window.location.hash = "#cloud";
+    await renderOptions(document.body, {
+      cloud: {
+        probeConfigured: async () => true,
+        loadAdapter: async () => fakeAdapter,
+        now: () => 12_000,
+      },
+    });
+    expect(contentPane().textContent).toContain("Never synced.");
+
+    await unmountOptions(document.body);
+    await renderOptions(document.body, {
+      cloud: {
+        probeConfigured: async () => false,
+      },
+    });
+    expect(contentPane().textContent).toContain("Cloud backup isn't configured for this build.");
+  });
+
+  test("OS-04 interrupts superseded async pane loads and recovers from pane load failure via Try again", async () => {
+    const listSpy = blockedStore.list;
+    blockedStore.list = () => Promise.reject(new Error("corrupt store"));
+    window.location.hash = "#blocked-log";
+
+    try {
+      await renderOptions(document.body);
+      expect(contentPane().textContent).toContain("Couldn't load this page.");
+      const retryLink = contentPane().querySelector<HTMLAnchorElement>(".xb-opt-link-row");
+      expect(retryLink?.textContent).toBe("Try again");
+
+      let releaseSlow!: () => void;
+      blockedStore.list = () =>
+        new Promise((resolve) => {
+          releaseSlow = () => resolve([]);
+        });
+
+      retryLink?.click();
+      await Bun.sleep(0);
+      navLink("about").click();
+      await settleAsync();
+      releaseSlow();
+      await settleAsync();
+      expect(contentPane().textContent).toContain("About");
+
+      blockedStore.list = () => Promise.reject(new Error("nav load failure"));
+      navLink("blocked-log").click();
+      await settleAsync();
+      expect(contentPane().textContent).toContain("Couldn't load this page.");
+    } finally {
+      blockedStore.list = listSpy;
+    }
+  });
+
+  test("OS-05 skips initial enter animation, animates subsequent navigations unless reduced-motion, and unmounts listeners", async () => {
+    const animateCalls: number[] = [];
+    const origAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      writable: true,
+      value: () => {
+        animateCalls.push(1);
+        return { cancel() {} };
+      },
+    });
+    const fakeChanged = installFakeStorageOnChanged();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = () => ({
+      matches: false,
+      media: "(prefers-reduced-motion: reduce)",
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    });
+
+    try {
+      await renderOptions(document.body);
+      await settleAsync();
+      expect(animateCalls.length).toBe(0);
+      expect(fakeChanged.listeners.length).toBe(1);
+
+      navLink("about").click();
+      await settleAsync();
+      expect(animateCalls.length).toBe(1);
+
+      window.matchMedia = () => ({
+        matches: true,
+        media: "(prefers-reduced-motion: reduce)",
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      });
+
+      navLink("general").click();
+      await settleAsync();
+      expect(animateCalls.length).toBe(1);
+      expect(fakeChanged.listeners.length).toBe(1);
+
+      await unmountOptions(document.body);
+      expect(fakeChanged.listeners.length).toBe(0);
+    } finally {
+      window.matchMedia = origMatchMedia;
+      if (origAnimate) {
+        Object.defineProperty(HTMLElement.prototype, "animate", origAnimate);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "animate");
+      }
+      fakeChanged.uninstall();
+    }
+  });
+
+  test("OS-06 mountOptionsIfPresent auto-mounts when #app is present and skips when absent", async () => {
+    mountOptionsIfPresent();
+    expect(document.querySelector(".xb-opt-root")).toBeNull();
+
     const app = document.createElement("div");
     app.id = "app";
     document.body.appendChild(app);
-
     mountOptionsIfPresent();
-    await settleMicrotasks();
-
-    expect(app.querySelector(".xb-opt-root")).toBeTruthy();
-  });
-
-  test("OS-12 does nothing when #app is absent", () => {
-    expect(() => mountOptionsIfPresent()).not.toThrow();
-    expect(document.querySelector(".xb-opt-root")).toBeNull();
+    await settleAsync();
+    expect(app.querySelector(".xb-opt-root")).not.toBeNull();
+    await unmountOptions(app);
   });
 });

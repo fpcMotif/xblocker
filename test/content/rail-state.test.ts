@@ -16,7 +16,7 @@ import {
   ReplyRail,
   type ReplyRailOptions,
 } from "../../entrypoints/content/rail.ts";
-import { settleMicrotasks } from "../helpers/timers.ts";
+import { flushScheduler, settleMicrotasks } from "../helpers/timers.ts";
 import { resetTestEnvironment, storageFake } from "../setup.ts";
 
 // Deterministic clock origin for step(nowMs); any test that advances time
@@ -246,25 +246,27 @@ describe("ReplyRail state machine", () => {
     expect(instance.root.querySelector('[data-action="drag"]')).not.toBeNull();
   });
 
-  test("RS-22 the puck badge reveals the session count and updates its aria-label", () => {
+  test("RS-22 the puck badge reveals the session count and updates its aria-label", async () => {
     const instance = setupRail();
     const puck = instance.root.querySelector<HTMLElement>(".xb-puck");
     const badge = instance.root.querySelector<HTMLElement>(".xb-puck-count");
     expect(badge?.hidden).toBe(true);
 
     instance.incrementBlocked(3);
+    await flushScheduler();
 
     expect(badge?.hidden).toBe(false);
     expect(badge?.textContent).toBe("3");
     expect(puck?.getAttribute("aria-label")).toBe("XBlocker — 3 blocked this session");
   });
 
-  test("RS-22b a session count increase flags both count badges to bump", () => {
+  test("RS-22b a session count increase flags both count badges to bump", async () => {
     const instance = setupRail();
     const badge = instance.root.querySelector<HTMLElement>(".xb-puck-count");
     const session = instance.root.querySelector<HTMLElement>(".xb-session-count");
 
     instance.incrementBlocked(2);
+    await flushScheduler();
 
     expect(badge?.dataset["bump"]).toBe("true");
     expect(session?.dataset["bump"]).toBe("true");
@@ -757,7 +759,7 @@ describe("ReplyRail state machine", () => {
     expect(instance.getState().state).toBe("tracking");
   });
 
-  test("RS-24 Enter on the collapsed puck expands the rail at its current dock position", () => {
+  test("RS-24 Enter on the collapsed puck expands the rail at its current dock position", async () => {
     const instance = setupRail();
     const puck = getPuck(instance);
     expect(instance.getState().state).toBe("collapsed");
@@ -765,19 +767,22 @@ describe("ReplyRail state machine", () => {
     puck.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
     );
+    await flushScheduler();
 
     expect(instance.getState().state).toBe("settled");
     expect(instance.root.dataset["state"]).toBe("settled");
   });
 
-  test("RS-25 Space on the puck also expands the rail; unrelated keys do nothing", () => {
+  test("RS-25 Space on the puck also expands the rail; unrelated keys do nothing", async () => {
     const instance = setupRail();
     const puck = getPuck(instance);
 
     puck.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }));
+    await flushScheduler();
     expect(instance.getState().state).toBe("collapsed");
 
     puck.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    await flushScheduler();
     expect(instance.getState().state).toBe("settled");
   });
 

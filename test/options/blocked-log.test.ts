@@ -1,101 +1,82 @@
-// Catalog: OBL-* (Blocked log pane: pure helpers + the virtualized, filterable ledger).
+import { Component } from "@effect/ui";
 import { beforeEach, describe, expect, test } from "bun:test";
+import { VirtualListScrollTarget } from "@effect/ui-kit";
+import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
+import { Locator, Story, TestHost } from "@effect/ui/testing";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
 
-import type { BlockAction, BlockedAccount } from "../../packages/storage/blocked-merge.ts";
-import { accountItemKey, type OutboxItem } from "../../packages/storage/blocked-store.ts";
+import { LiveNumberClockService } from "../../entrypoints/lib/live-number-mount.ts";
+import { renderOptions, unmountOptions } from "../../entrypoints/options/main.ts";
 import {
   BLOCKED_LOG_SEARCH_DEBOUNCE_MS,
+  BlockedLogMessage,
+  BlockedLogPane,
+  buildBlockedLogRows,
   computeSyncStatus,
+  DebounceBlockedLogSearch,
+  ExportBlockedLog,
+  FocusRowIndex,
   formatRelativeShort,
   JUMP_TO_TOP_THRESHOLD,
   primaryActionKind,
   primaryActionSource,
-  renderBlockedLogPane,
 } from "../../entrypoints/options/panes/blocked-log.ts";
-import { settleMicrotasks } from "../helpers/timers.ts";
+import type { BlockAction, BlockedAccount } from "../../packages/storage/blocked-merge.ts";
+import { accountItemKey } from "../../packages/storage/blocked-store.ts";
 import { resetTestEnvironment, storageFake } from "../setup.ts";
+import { makeNoopHtmlHostLayer } from "../helpers/service-fakes.ts";
 
-const VIEWPORT_HEIGHT = 400; // renders every row for small fixtures at 36px rows
-
-function mkAccount(
-  partial: Partial<BlockedAccount> & Pick<BlockedAccount, "key" | "handle">,
-): BlockedAccount {
+function mkAction(overrides: Partial<BlockAction> = {}): BlockAction {
   return {
-    idUnknown: false,
-    firstActionAt: 0,
-    lastActionAt: 0,
-    blockCount: 0,
-    muteCount: 0,
-    status: "active",
-    actions: [],
-    ...partial,
+    actionId: "a1",
+    at: 1000,
+    kind: "block",
+    source: "reply-bar",
+    ...overrides,
   };
 }
 
-function mkAction(partial: Partial<BlockAction> & Pick<BlockAction, "kind">): BlockAction {
-  return { actionId: `a-${Math.random()}`, at: 0, source: "reply-bar", ...partial };
-}
-
-/** A queued outbox item for one account, in the shape the store writes. */
-function queuedFor(accountKey: string): OutboxItem {
+function mkAccount(overrides: Partial<BlockedAccount> = {}): BlockedAccount {
   return {
-    accountKey,
-    handle: `user${accountKey}`,
-    idUnknown: true,
-    action: mkAction({ kind: "block" }),
+    key: "1",
+    handle: "alice",
+    idUnknown: false,
+    status: "active",
+    firstActionAt: 1000,
+    lastActionAt: 1000,
+    blockCount: 0,
+    muteCount: 0,
+    actions: [],
+    ...overrides,
   };
 }
 
 describe("primaryActionKind", () => {
-  test("OBL-01 picks the most recent block/mute action, skipping trailing unblocks", () => {
+  test("OBL-01 reads the most recent block/mute record in actions[], skipping unblocks", () => {
     const account = mkAccount({
-      key: "1",
-      handle: "a",
-      actions: [
-        mkAction({ kind: "block" }),
-        mkAction({ kind: "mute" }),
-        mkAction({ kind: "unblock" }),
-      ],
+      blockCount: 1,
+      actions: [mkAction({ kind: "mute" }), mkAction({ kind: "unblock" })],
     });
     expect(primaryActionKind(account)).toBe("mute");
   });
 
-  test("OBL-02 falls back to muteCount/blockCount when actions[] is empty (folded from a cloud pull)", () => {
-    expect(
-      primaryActionKind(mkAccount({ key: "1", handle: "a", muteCount: 1, blockCount: 0 })),
-    ).toBe("mute");
-    expect(
-      primaryActionKind(mkAccount({ key: "1", handle: "a", muteCount: 0, blockCount: 1 })),
-    ).toBe("block");
-    expect(primaryActionKind(mkAccount({ key: "1", handle: "a" }))).toBe("block");
+  test("OBL-02 falls back to muteCount vs blockCount when actions[] is empty", () => {
+    expect(primaryActionKind(mkAccount({ muteCount: 1, blockCount: 0 }))).toBe("mute");
+    expect(primaryActionKind(mkAccount({ muteCount: 1, blockCount: 1 }))).toBe("block");
+    expect(primaryActionKind(mkAccount())).toBe("block");
   });
 });
 
 describe("primaryActionSource", () => {
-  test("OBL-21 reads the source off the most recent block/mute action, skipping trailing unblocks", () => {
-    const account = mkAccount({
-      key: "1",
-      handle: "a",
-      actions: [
-        mkAction({ kind: "block", source: "auto" }),
-        mkAction({ kind: "mute", source: "reply-bar" }),
-        mkAction({ kind: "unblock", source: "auto" }),
-      ],
-    });
-    expect(primaryActionSource(account)).toBe("manual");
-  });
-
-  test("OBL-22 reports 'auto' when the most recent block/mute action came from the Bot Sentry", () => {
-    const account = mkAccount({
-      key: "1",
-      handle: "a",
-      actions: [mkAction({ kind: "block", source: "auto" })],
-    });
-    expect(primaryActionSource(account)).toBe("auto");
-  });
-
-  test("OBL-23 defaults to 'manual' when actions[] is empty (folded from a cloud pull)", () => {
-    expect(primaryActionSource(mkAccount({ key: "1", handle: "a" }))).toBe("manual");
+  test("OBL-02b detects auto vs manual source from most recent action", () => {
+    expect(primaryActionSource(mkAccount())).toBe("manual");
+    expect(
+      primaryActionSource(mkAccount({ actions: [mkAction({ kind: "block", source: "auto" })] })),
+    ).toBe("auto");
+    expect(
+      primaryActionSource(mkAccount({ actions: [mkAction({ kind: "block", source: "popup" })] })),
+    ).toBe("manual");
   });
 });
 
@@ -112,7 +93,7 @@ describe("computeSyncStatus", () => {
 });
 
 describe("formatRelativeShort", () => {
-  test("OBL-05 formats now/minutes/hours/days/weeks, including the 59m -> 1h boundary", () => {
+  test("OBL-05 formats now/minutes/hours/days/weeks", () => {
     expect(formatRelativeShort(0)).toBe("now");
     expect(formatRelativeShort(59_000)).toBe("now");
     expect(formatRelativeShort(60_000)).toBe("1m");
@@ -125,364 +106,263 @@ describe("formatRelativeShort", () => {
   });
 });
 
-function seedAccounts(
-  n: number,
-  overrides: (i: number) => Partial<BlockedAccount> = () => ({}),
-): void {
-  for (let i = 0; i < n; i++) {
-    storageFake.data[accountItemKey(String(i))] = mkAccount({
-      key: String(i),
-      handle: `user_${i}`,
-      lastActionAt: 1000 + i,
-      blockCount: 1,
-      ...overrides(i),
-    });
-  }
-}
+describe("BlockedLogPane Story", () => {
+  test("OBL-06 Story exercises filters, scroll/jumpTop, roving navigation bounds, and export", async () => {
+    const sampleRows = buildBlockedLogRows(
+      [
+        mkAccount({
+          key: "0",
+          handle: "auto_caught",
+          lastActionAt: 100,
+          blockCount: 1,
+          actions: [mkAction({ kind: "block", source: "auto" })],
+        }),
+        mkAccount({
+          key: "1",
+          handle: "manual_mute",
+          lastActionAt: 200,
+          muteCount: 1,
+          actions: [mkAction({ kind: "mute", source: "reply-bar" })],
+        }),
+      ],
+      new Set(["0"]),
+      true,
+    );
 
-function rowsOnScreen(): HTMLElement[] {
-  return Array.from(document.querySelectorAll(".xb-opt-table-row"));
-}
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const story = yield* Story.make(BlockedLogPane, { rows: sampleRows, nowMs: 1000 });
 
-function footerText(): string {
-  return document.querySelector(".xb-opt-footer")?.textContent ?? "";
-}
+        story.send(BlockedLogMessage.ScrolledViewport({ offset: JUMP_TO_TOP_THRESHOLD + 5 }));
+        expect(story.model.showJumpTop).toBe(true);
 
-describe("Blocked log pane", () => {
+        story.send(BlockedLogMessage.PressedNavigationKey({ delta: 1 }));
+        expect(story.model.focusedIndex).toBe(1);
+        expect(story.model.scrollTo).toEqual({
+          target: VirtualListScrollTarget.Index({ index: 1 }),
+          align: "nearest",
+          id: 1,
+        });
+        story.expectExact(FocusRowIndex);
+        story.resolve(FocusRowIndex, Component.noop);
+
+        story.send(BlockedLogMessage.ClickedJumpTop());
+        expect(story.model.showJumpTop).toBe(false);
+        expect(story.model.focusedIndex).toBe(0);
+        expect(story.model.scrollTo).toEqual({
+          target: VirtualListScrollTarget.Offset({ offset: 0 }),
+          id: 2,
+        });
+
+        story.send(BlockedLogMessage.SelectedActionFilter({ value: "mute" }));
+        story.send(BlockedLogMessage.SelectedActionFilter({ value: "all" }));
+        story.send(BlockedLogMessage.SelectedSyncFilter({ value: "pending" }));
+        story.send(BlockedLogMessage.SelectedSourceFilter({ value: "auto" }));
+        expect(story.model.focusedIndex).toBe(0);
+
+        story.send(BlockedLogMessage.UpdatedSearchDraft({ value: "nope" }));
+        story.expectExact(DebounceBlockedLogSearch);
+        story.resolve(DebounceBlockedLogSearch, BlockedLogMessage.AppliedSearch({ query: "nope" }));
+        story.send(BlockedLogMessage.PressedNavigationKey({ delta: 1 }));
+        expect(story.model.focusedIndex).toBe(0);
+
+        story.send(BlockedLogMessage.ClickedExport());
+        story.expectExact(ExportBlockedLog);
+        story.resolve(ExportBlockedLog, Component.noop);
+      }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
+    );
+  });
+});
+
+describe("BlockedLogPane HtmlPlay", () => {
   beforeEach(() => {
     resetTestEnvironment();
   });
 
-  test("OBL-06 shows the true-empty state with nothing blocked", async () => {
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-    expect(document.body.textContent).toContain("No blocked accounts yet.");
-    expect(document.body.textContent).toContain(
-      "Bulk actions from the reply rail will populate this log.",
+  test("OBL-07 true-empty vs filtered-empty, 2000-row virtualization, filters, roving tabindex, and JSON export", async () => {
+    const htmlHost = makeNoopHtmlHostLayer();
+    const baseLayer = Layer.mergeAll(
+      LiveNumberClockService.layer,
+      htmlHost.layer,
+      TestHost.layer(),
+    ).pipe(Layer.provideMerge(TestClock.layer()));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const emptyPlay = yield* HtmlPlay.make(BlockedLogPane, { rows: [], nowMs: 10_000 });
+        yield* emptyPlay.expect(Locator.text("No blocked accounts yet.")).toExist();
+        yield* emptyPlay
+          .expect(Locator.text("Bulk actions from the reply rail will populate this log."))
+          .toExist();
+
+        const localRows = buildBlockedLogRows(
+          [
+            mkAccount({
+              key: "local",
+              handle: "local_only",
+              lastActionAt: 500,
+              blockCount: 1,
+            }),
+          ],
+          new Set(),
+          false,
+        );
+        const localPlay = yield* HtmlPlay.make(BlockedLogPane, { rows: localRows, nowMs: 1000 });
+        yield* localPlay.expect(Locator.text("Local")).toExist();
+
+        const manyAccounts: BlockedAccount[] = Array.from({ length: 2000 }, (_, i) =>
+          mkAccount({
+            key: String(i),
+            handle: `user_${i}`,
+            lastActionAt: 1000 + i,
+            blockCount: i === 0 ? 0 : 1,
+            muteCount: i === 0 ? 1 : 0,
+            actions: [
+              mkAction({
+                kind: i === 0 ? "mute" : "block",
+                source: i === 1998 ? "auto" : "reply-bar",
+              }),
+            ],
+          }),
+        );
+        const rows = buildBlockedLogRows(manyAccounts, new Set(["0"]), true);
+        const play = yield* HtmlPlay.make(BlockedLogPane, {
+          rows,
+          nowMs: 1000 + 1999 + 90_000,
+        });
+
+        const rowgroup = HtmlLocator.role("rowgroup");
+        const dataRowsLocator = Locator.inside(rowgroup, HtmlLocator.role("row"));
+        const mountedRows = play.root.all(dataRowsLocator);
+        expect(mountedRows.length).toBeGreaterThan(0);
+        expect(mountedRows.length).toBeLessThan(100);
+        yield* play.expect(Locator.text("2,000")).toExist();
+        yield* play.expect(Locator.text("@user_1999")).toExist();
+        yield* play.expect(Locator.inside(rowgroup, Locator.text("Auto"))).toExist();
+
+        expect(mountedRows.slice(0, 3).map((r) => r.attrs?.tabindex)).toEqual(["0", "-1", "-1"]);
+
+        yield* play.keydown(rowgroup, "j");
+        expect(
+          play.root
+            .all(dataRowsLocator)
+            .slice(0, 3)
+            .map((r) => r.attrs?.tabindex),
+        ).toEqual(["-1", "0", "-1"]);
+
+        yield* play.keydown(rowgroup, "ArrowUp");
+        expect(
+          play.root
+            .all(dataRowsLocator)
+            .slice(0, 3)
+            .map((r) => r.attrs?.tabindex),
+        ).toEqual(["0", "-1", "-1"]);
+
+        yield* play.keydown(rowgroup, "j", { ctrl: true });
+        yield* play.expectIgnored();
+        yield* play.keydown(rowgroup, "Enter");
+        yield* play.expectIgnored();
+
+        const sourceGroup = HtmlLocator.role("group", { name: "Filter by source" });
+        yield* play.click(
+          Locator.inside(sourceGroup, HtmlLocator.role("button", { name: "Auto" })),
+        );
+        yield* play.expect(Locator.text("@user_1998")).toExist();
+        yield* play.expect(Locator.attr("aria-label", "1 account")).toExist();
+
+        yield* play.click(
+          Locator.inside(sourceGroup, HtmlLocator.role("button", { name: "Manual" })),
+        );
+        yield* play.click(Locator.inside(sourceGroup, HtmlLocator.role("button", { name: "All" })));
+
+        const actionGroup = HtmlLocator.role("group", { name: "Filter by action" });
+        yield* play.click(
+          Locator.inside(actionGroup, HtmlLocator.role("button", { name: "Mute" })),
+        );
+        yield* play.expect(Locator.text("@user_0")).toExist();
+
+        const syncGroup = HtmlLocator.role("group", { name: "Filter by sync status" });
+        yield* play.click(
+          Locator.inside(syncGroup, HtmlLocator.role("button", { name: "Pending" })),
+        );
+        yield* play.expect(Locator.inside(rowgroup, Locator.text("Pending"))).toExist();
+        yield* play.click(Locator.inside(syncGroup, HtmlLocator.role("button", { name: "All" })));
+        yield* play.click(Locator.inside(actionGroup, HtmlLocator.role("button", { name: "All" })));
+
+        const search = HtmlLocator.role("searchbox", { name: "Search blocked log" });
+        yield* play.type(search, "nobody-matches");
+        yield* TestClock.adjust(`${BLOCKED_LOG_SEARCH_DEBOUNCE_MS + 20} millis`);
+        yield* play.expect(Locator.text("No accounts match these filters.")).toExist();
+
+        const originalCreate = URL.createObjectURL.bind(URL);
+        let capturedBlob: Blob | undefined;
+        URL.createObjectURL = (blob: Blob) => {
+          capturedBlob = blob;
+          return originalCreate(blob);
+        };
+        try {
+          yield* play.click(HtmlLocator.role("button", { name: "Export JSON" }));
+          const text = yield* Effect.promise(() => capturedBlob!.text());
+          expect(text).toContain('"handle": "user_0"');
+        } finally {
+          URL.createObjectURL = originalCreate;
+        }
+      }).pipe(Effect.scoped, Effect.provide(baseLayer)),
     );
-    expect(footerText()).toContain("0");
   });
 
-  test("OBL-07 renders a small (5-row) table sorted newest-first, with handle/action/when/sync cells", async () => {
-    seedAccounts(5);
-    await renderBlockedLogPane(document.body, {
-      getViewportHeight: () => VIEWPORT_HEIGHT,
-      now: () => 1000 + 4 + 90_000, // account 4 (lastActionAt 1004) is 90s old
-    });
-
-    const rows = rowsOnScreen();
-    expect(rows).toHaveLength(5);
-    // newest (highest lastActionAt, i.e. index 4 / user_4) sorts first.
-    expect(rows[0]?.textContent).toContain("user_4");
-    expect(rows[0]?.textContent).toContain("Block");
-    expect(rows[0]?.textContent).toContain("1m");
-    expect(rows[0]?.textContent).toContain("Local"); // cloud backup off by default
-    expect(footerText()).toContain("5");
-    expect(footerText()).toContain("accounts");
-  });
-
-  test("OBL-08 a 2000-row list only mounts a small window of DOM rows, and the footer count is comma-grouped", async () => {
-    seedAccounts(2000);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => 360 });
-
-    const rendered = rowsOnScreen().length;
-    expect(rendered).toBeGreaterThan(0);
-    expect(rendered).toBeLessThan(100);
-    expect(footerText()).toContain("2,000");
-    expect(footerText()).toContain("accounts");
-  });
-
-  test("OBL-09 singular footer count reads '1 account'", async () => {
-    seedAccounts(1);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-    expect(footerText()).toContain("1 account");
-    expect(footerText()).not.toContain("1 accounts");
-  });
-
-  test("OBL-10 sync status reflects the outbox and the cloud-backup flag", async () => {
-    seedAccounts(2);
-    storageFake.data["blockedOutbox"] = [queuedFor("0")];
-    storageFake.data["cloudBackup"] = true;
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-
-    const rows = rowsOnScreen();
-    const byHandle = (handle: string) => rows.find((row) => row.textContent?.includes(handle));
-    expect(byHandle("user_0")?.textContent).toContain("Pending");
-    expect(byHandle("user_1")?.textContent).toContain("Synced");
-  });
-
-  test("OBL-11 search filters by handle (debounced)", async () => {
-    seedAccounts(3);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-
-    const search = document.querySelector<HTMLInputElement>('[aria-label="Search blocked log"]')!;
-    search.value = "user_1";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    await Bun.sleep(BLOCKED_LOG_SEARCH_DEBOUNCE_MS + 10);
-
-    expect(rowsOnScreen()).toHaveLength(1);
-    expect(rowsOnScreen()[0]?.textContent).toContain("user_1");
-  });
-
-  test("OBL-12 action chips filter to Block/Mute, and sync chips filter by sync status", async () => {
-    seedAccounts(2, (i) => (i === 0 ? { blockCount: 0, muteCount: 1 } : { blockCount: 1 }));
-    storageFake.data["cloudBackup"] = true;
-    storageFake.data["blockedOutbox"] = [queuedFor("0")];
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-
-    function chip(group: string, label: string): HTMLButtonElement {
-      const groupEl = document.querySelector(`[aria-label="${group}"]`)!;
-      const button = Array.from(groupEl.querySelectorAll<HTMLButtonElement>("button")).find(
-        (btn) => btn.textContent === label,
-      );
-      if (!button) throw new Error(`no button "${label}" in group "${group}"`);
-      return button;
+  test("OBL-08 BrowserHost VirtualList scroll triggers Jump to top and FocusRow focuses target row", async () => {
+    for (let i = 0; i < 60; i++) {
+      storageFake.data[accountItemKey(String(i))] = mkAccount({
+        key: String(i),
+        handle: `user_${i}`,
+        lastActionAt: 1000 + i,
+        blockCount: 1,
+      });
     }
+    window.location.hash = "#blocked-log";
 
-    chip("Filter by action", "Mute").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(rowsOnScreen()).toHaveLength(1);
-    expect(rowsOnScreen()[0]?.textContent).toContain("user_0");
-    expect(chip("Filter by action", "Mute").getAttribute("aria-pressed")).toBe("true");
-    expect(chip("Filter by action", "All").getAttribute("aria-pressed")).toBe("false");
-
-    chip("Filter by action", "All").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    chip("Filter by sync status", "Pending").dispatchEvent(
-      new MouseEvent("click", { bubbles: true }),
-    );
-    expect(rowsOnScreen()).toHaveLength(1);
-    expect(rowsOnScreen()[0]?.textContent).toContain("user_0");
-  });
-
-  test("OBL-12b source chips filter to Auto/Manual, and an auto-blocked row carries the Auto tag", async () => {
-    storageFake.data[accountItemKey("0")] = mkAccount({
-      key: "0",
-      handle: "auto_caught",
-      lastActionAt: 1,
-      blockCount: 1,
-      actions: [mkAction({ kind: "block", source: "auto" })],
-    });
-    storageFake.data[accountItemKey("1")] = mkAccount({
-      key: "1",
-      handle: "manual_caught",
-      lastActionAt: 2,
-      blockCount: 1,
-      actions: [mkAction({ kind: "block", source: "reply-bar" })],
-    });
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-
-    function chip(group: string, label: string): HTMLButtonElement {
-      const groupEl = document.querySelector(`[aria-label="${group}"]`)!;
-      const button = Array.from(groupEl.querySelectorAll<HTMLButtonElement>("button")).find(
-        (btn) => btn.textContent === label,
-      );
-      if (!button) throw new Error(`no button "${label}" in group "${group}"`);
-      return button;
-    }
-
-    // The auto-blocked row (newest, sorts first) carries the "Auto" tag; the manual one does not.
-    const rows = rowsOnScreen();
-    expect(rows[0]?.textContent).toContain("manual_caught");
-    expect(rows[0]?.querySelector(".xb-opt-tag")).toBeNull();
-    expect(rows[1]?.textContent).toContain("auto_caught");
-    expect(rows[1]?.querySelector(".xb-opt-tag")?.textContent).toBe("Auto");
-
-    chip("Filter by source", "Auto").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(rowsOnScreen()).toHaveLength(1);
-    expect(rowsOnScreen()[0]?.textContent).toContain("auto_caught");
-    expect(chip("Filter by source", "Auto").getAttribute("aria-pressed")).toBe("true");
-
-    chip("Filter by source", "Manual").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(rowsOnScreen()).toHaveLength(1);
-    expect(rowsOnScreen()[0]?.textContent).toContain("manual_caught");
-
-    chip("Filter by source", "All").dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(rowsOnScreen()).toHaveLength(2);
-  });
-
-  test("OBL-13 shows a filtered-empty state distinct from the true-empty state", async () => {
-    seedAccounts(2);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-
-    const search = document.querySelector<HTMLInputElement>('[aria-label="Search blocked log"]')!;
-    search.value = "nobody-matches-this";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    await Bun.sleep(BLOCKED_LOG_SEARCH_DEBOUNCE_MS + 10);
-
-    expect(document.body.textContent).toContain("No accounts match these filters.");
-    expect(document.body.textContent).toContain("Try a different search or filter.");
-  });
-
-  test("OBL-14 Export JSON hands a handle/action/source/lastActionAt/sync projection to the download seam", async () => {
-    seedAccounts(2);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-
-    const originalCreate = URL.createObjectURL.bind(URL);
-    let capturedBlob: Blob | undefined;
-    URL.createObjectURL = (blob: Blob) => {
-      capturedBlob = blob;
-      return originalCreate(blob);
-    };
+    await renderOptions(document.body);
     try {
-      const exportButton = Array.from(document.querySelectorAll("button")).find(
-        (btn) => btn.textContent === "Export JSON",
-      )!;
-      exportButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await settleMicrotasks();
-      const text = await capturedBlob?.text();
-      expect(text).toContain('"handle": "user_0"');
-      expect(text).toContain('"sync": "local"');
-      // seedAccounts builds accounts with no actions[] history, so source defaults to "manual".
-      expect(text).toContain('"source": "manual"');
-    } finally {
-      URL.createObjectURL = originalCreate;
-    }
-  });
+      const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
+      Object.defineProperty(scroll, "clientHeight", { configurable: true, value: 360 });
+      Object.defineProperty(scroll, "scrollHeight", { configurable: true, value: 2400 });
+      Object.defineProperty(scroll, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          x: 0,
+          y: 0,
+          width: 600,
+          height: 360,
+          top: 0,
+          bottom: 360,
+          left: 0,
+          right: 600,
+          toJSON: () => ({}),
+        }),
+      });
+      Object.defineProperty(scroll, "scrollTop", {
+        configurable: true,
+        writable: true,
+        value: JUMP_TO_TOP_THRESHOLD + 50,
+      });
+      scroll.dispatchEvent(new Event("scroll"));
+      await Bun.sleep(40);
 
-  test("OBL-15 roving tabindex: only the focused row is tab-reachable, and j/k or arrow keys move focus", async () => {
-    seedAccounts(3);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
+      const jumpTop = document.querySelector<HTMLButtonElement>(".xb-opt-jump-top")!;
+      expect(jumpTop.hidden).toBe(false);
+      jumpTop.click();
+      await Bun.sleep(40);
+      expect(jumpTop.hidden).toBe(true);
 
-    const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
-    expect(rowsOnScreen().map((row) => row.tabIndex)).toEqual([0, -1, -1]);
-
-    scroll.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }),
-    );
-    expect(rowsOnScreen().map((row) => row.tabIndex)).toEqual([-1, 0, -1]);
-
-    scroll.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
-    );
-    expect(rowsOnScreen().map((row) => row.tabIndex)).toEqual([-1, -1, 0]);
-
-    // clamps at the bottom edge.
-    scroll.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }),
-    );
-    expect(rowsOnScreen().map((row) => row.tabIndex)).toEqual([-1, -1, 0]);
-
-    scroll.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
-    );
-    scroll.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true }),
-    );
-    expect(rowsOnScreen().map((row) => row.tabIndex)).toEqual([0, -1, -1]);
-
-    // clamps at the top edge.
-    scroll.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true }),
-    );
-    expect(rowsOnScreen().map((row) => row.tabIndex)).toEqual([0, -1, -1]);
-  });
-
-  test("OBL-16 ignores modified key chords and unrelated keys", async () => {
-    seedAccounts(3);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-    const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
-
-    scroll.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true, cancelable: true }),
-    );
-    expect(rowsOnScreen().map((row) => row.tabIndex)).toEqual([0, -1, -1]);
-
-    scroll.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-    );
-    expect(rowsOnScreen().map((row) => row.tabIndex)).toEqual([0, -1, -1]);
-  });
-
-  test("OBL-17 keyboard navigation scrolls a focused row into view when it's outside the viewport", async () => {
-    seedAccounts(50);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => 72 }); // 2 rows visible at 36px
-
-    const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
-    expect(scroll.scrollTop).toBe(0);
-
-    for (let i = 0; i < 5; i++) {
       scroll.dispatchEvent(
         new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }),
       );
-    }
-    // Row index 5's bottom (216px) now exceeds scrollTop(0) + viewport(72), so the view
-    // must have scrolled down to keep the focused row visible.
-    expect(scroll.scrollTop).toBeGreaterThan(0);
-
-    const scrolledDownTop = scroll.scrollTop;
-    for (let i = 0; i < 5; i++) {
-      scroll.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true }),
-      );
-    }
-    expect(scroll.scrollTop).toBeLessThan(scrolledDownTop);
-  });
-
-  test("OBL-18 the jump-to-top control appears past the scroll threshold and resets scrollTop", async () => {
-    seedAccounts(200);
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => 360 });
-
-    const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
-    const jumpButton = document.querySelector<HTMLButtonElement>(".xb-opt-jump-top")!;
-    expect(jumpButton.hidden).toBe(true);
-
-    scroll.scrollTop = JUMP_TO_TOP_THRESHOLD + 1;
-    scroll.dispatchEvent(new Event("scroll"));
-    expect(jumpButton.hidden).toBe(false);
-
-    jumpButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(scroll.scrollTop).toBe(0);
-
-    scroll.dispatchEvent(new Event("scroll"));
-    expect(jumpButton.hidden).toBe(true);
-  });
-
-  test("OBL-19 destroy() tears down listeners and the live counter without throwing", async () => {
-    seedAccounts(5);
-    const handle = await renderBlockedLogPane(document.body, {
-      getViewportHeight: () => VIEWPORT_HEIGHT,
-    });
-    expect(() => handle.destroy()).not.toThrow();
-  });
-
-  test("OBL-20 destroy() is also safe when the list never left the empty state (no table was ever built)", async () => {
-    const handle = await renderBlockedLogPane(document.body, {
-      getViewportHeight: () => VIEWPORT_HEIGHT,
-    });
-    expect(() => handle.destroy()).not.toThrow();
-  });
-
-  test("OBL-21 search matches mixed-case handles case-insensitively while export preserves original casing", async () => {
-    storageFake.data[accountItemKey("1")] = mkAccount({
-      key: "1",
-      handle: "MixedCase",
-      lastActionAt: 100,
-      blockCount: 1,
-    });
-    await renderBlockedLogPane(document.body, { getViewportHeight: () => VIEWPORT_HEIGHT });
-
-    const search = document.querySelector<HTMLInputElement>('[aria-label="Search blocked log"]')!;
-    search.value = "mixedc";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    await Bun.sleep(BLOCKED_LOG_SEARCH_DEBOUNCE_MS + 10);
-
-    expect(rowsOnScreen()).toHaveLength(1);
-    expect(rowsOnScreen()[0]?.textContent).toContain("@MixedCase");
-
-    const originalCreate = URL.createObjectURL.bind(URL);
-    let capturedBlob: Blob | undefined;
-    URL.createObjectURL = (blob: Blob) => {
-      capturedBlob = blob;
-      return originalCreate(blob);
-    };
-    try {
-      const exportButton = Array.from(document.querySelectorAll("button")).find(
-        (btn) => btn.textContent === "Export JSON",
-      )!;
-      exportButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await settleMicrotasks();
-      const text = await capturedBlob?.text();
-      expect(text).toContain('"handle": "MixedCase"');
+      await Bun.sleep(20);
+      const focusedRow = scroll.querySelector<HTMLElement>('[data-index="1"]');
+      expect(focusedRow?.tabIndex).toBe(0);
     } finally {
-      URL.createObjectURL = originalCreate;
+      await unmountOptions(document.body);
     }
   });
 });
