@@ -16,6 +16,7 @@ const HTML_ENTRYPOINT_TYPES: Record<string, true> = {
 };
 
 export default defineConfig({
+  vite: () => ({ define: { "globalThis.__XB_TEST__": "false" } }),
   hooks: {
     "vite:build:extendConfig"(entrypoints, viteConfig) {
       if (entrypoints.some((e) => HTML_ENTRYPOINT_TYPES[e.type])) {

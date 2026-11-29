@@ -43,7 +43,6 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
-    "@babel/plugin-syntax-typescript": "^8.0.3",
     "@playwright/test": "1.65.1",
     "@stylexjs/stylex": "^0.19.1",
     "@stylexjs/unplugin": "^0.19.1",
@@ -52,6 +51,7 @@
     "bun-types": "^1.4.2",
     "culori": "^4.0.2",
     "dependency-cruiser": "^18.5.0",
+    "fast-check": "^4.11.0",
     "happy-dom": "^20.14.6",
     "typescript": "next",
     "varlock": "^1.21.1",
