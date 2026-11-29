@@ -124,7 +124,7 @@ describe("classify", () => {
     );
   });
 
-  test.failing("strong rules ignore an invisible format character between letters", () => {
+  test("strong rules ignore an invisible format character between letters", () => {
     const text: AccountText = {
       displayName: "",
       handle: "@ok",
@@ -133,7 +133,7 @@ describe("classify", () => {
     expect(strongVerdict(text)).toEqual(["escort-strong"]);
   });
 
-  test.failing("strong rules ignore every Unicode format character, seeded property", () => {
+  test("strong rules ignore every Unicode format character, seeded property", () => {
     const formatCharArb = fc
       .integer({ min: 0, max: 0xffff })
       .map((code) => String.fromCharCode(code))
@@ -229,11 +229,11 @@ describe("intentFromClick", () => {
     );
   });
 
-  test.failing("an Unblock menu item is never armed as a block intent", () => {
+  test("an Unblock menu item is never armed as a block intent", () => {
     expect(intentFromClick(menuItem("Unblock @a"))).toBeNull();
   });
 
-  test.failing("an undo menu item is never armed as an intent, seeded property", () => {
+  test("an undo menu item is never armed as an intent, seeded property", () => {
     fc.assert(
       fc.property(
         fc.constantFrom("Unblock", "Unmute", "解除封鎖", "取消屏蔽", "取消静音"),

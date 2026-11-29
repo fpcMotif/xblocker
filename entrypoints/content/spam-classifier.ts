@@ -123,10 +123,11 @@ const EMOJI_PATTERN = /\p{Extended_Pictographic}/u;
 // Bots defeat a naive substring/word match by full-width look-alikes (约Ｐ, ｅｔｈ — JS
 // lowercases full-width Ｐ to full-width ｐ, never ASCII p) and by injecting zero-width /
 // format chars between characters (上<ZWSP>门). Fold both away before the STRONG lexicon
-// runs: strip zero-width joiners/spaces/BOM, then NFKC-normalize full-width & compatibility
-// forms to ASCII. (Verified: without this, 约Ｐ / ｅｔｈ / 上<ZWSP>门 all pass silently.)
+// runs: strip every Unicode format character (\p{Cf}: zero-width, soft hyphen, bidi and
+// annotation controls), then NFKC-normalize full-width & compatibility forms to ASCII.
+// (Verified: without this, 约Ｐ / ｅｔｈ / 上<ZWSP>门 / 上<U+00AD>门 all pass silently.)
 function normalizeForMatch(text: string): string {
-  return text.replace(/​|‌|‍|⁠|﻿/g, "").normalize("NFKC");
+  return text.replace(/\p{Cf}/gu, "").normalize("NFKC");
 }
 
 function escapeRegExp(text: string): string {

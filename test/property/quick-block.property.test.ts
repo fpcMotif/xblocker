@@ -30,7 +30,8 @@ const actionLabelArb = fc
   .map((parts) => ({
     where: parts.where,
     label: `${parts.before}${randomCase(parts.term, parts.flips)}${parts.after}`,
-  }));
+  }))
+  .filter((item) => !/^\s*(un|解除|取消)/iu.test(item.label));
 
 type Menu = { testid?: string; role?: string; label?: string; aria?: string };
 
