@@ -138,8 +138,11 @@ export async function isWhitelisted(username: string): Promise<boolean> {
   return whitelist.some((entry) => matchesHandle(entry, username));
 }
 
+let lastOutboxAt = 0;
+
 function makeOutboxItem(handle: string, status: WhitelistEntryStatus): WhitelistOutboxItem {
-  return { handle, status, at: Date.now(), actionId: genId() };
+  lastOutboxAt = Math.max(Date.now(), lastOutboxAt + 1);
+  return { handle, status, at: lastOutboxAt, actionId: genId() };
 }
 
 /** One storage.set carrying the new list and one key per queued change. */

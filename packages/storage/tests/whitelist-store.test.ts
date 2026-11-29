@@ -690,7 +690,7 @@ describe("applyWhitelistUpsert (the cloud last-write-wins fold)", () => {
     ).toBeUndefined();
   });
 
-  test("WL-43 a newer upsert flips status and bumps updatedAt; a tie applies the arrival", () => {
+  test("WL-43 a newer upsert flips status and bumps updatedAt; a tie goes to the higher clientActionId", () => {
     const existing = applyWhitelistUpsert(undefined, input());
     expect(
       applyWhitelistUpsert(
@@ -698,7 +698,7 @@ describe("applyWhitelistUpsert (the cloud last-write-wins fold)", () => {
         input({ status: "removed", updatedAt: 150, clientActionId: "a2" }),
       ),
     ).toMatchObject({ status: "removed", updatedAt: 150, lastClientActionId: "a2" });
-    // Same-ms disagreement converges on whichever push lands last.
+    // Same-ms disagreement converges on the higher clientActionId in any arrival order (issue #72).
     expect(
       applyWhitelistUpsert(
         existing,

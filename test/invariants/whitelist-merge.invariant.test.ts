@@ -100,7 +100,7 @@ describe("applyWhitelistUpsert, the cloud last-write-wins fold", () => {
     );
   });
 
-  test.failing("a retried push is a no-op even after another device wrote the row", () => {
+  test("a retried push is a no-op even after another device wrote the row", () => {
     const first: WhitelistUpsertInput = {
       handle: "a",
       status: "active",
@@ -117,7 +117,7 @@ describe("applyWhitelistUpsert, the cloud last-write-wins fold", () => {
     expect(foldUpserts([first, second, first])).toEqual(settled);
   });
 
-  test.failing("a retried push is a no-op, seeded property", () => {
+  test("a retried push is a no-op, seeded property", () => {
     fc.assert(
       fc.property(
         fc.uniqueArray(upsertArb, {
