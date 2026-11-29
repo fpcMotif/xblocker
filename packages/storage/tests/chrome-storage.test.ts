@@ -6,6 +6,7 @@ import {
   DOCK_POSITION_KEY,
   SETTINGS_KEY,
   storageGet,
+  storageGetByPrefix,
   storageRemove,
   storageSet,
   WHITELIST_KEY,
@@ -96,5 +97,102 @@ describe("storageRemove", () => {
     storageFake.data[CLOUD_BACKUP_KEY] = true;
     await storageRemove(CLOUD_BACKUP_KEY);
     expect(CLOUD_BACKUP_KEY in storageFake.data).toBe(false);
+  });
+});
+
+describe("storageGetByPrefix", () => {
+  beforeEach(() => {
+    resetTestEnvironment();
+  });
+
+  test("CS-10 fallback path without getKeys returns only matching keys", async () => {
+    storageFake.data["blockedOutbox:1"] = { id: "1" };
+    storageFake.data["blockedOutbox"] = [{ id: "legacy" }];
+    storageFake.data["blockedAccounts"] = { "1": {} };
+    storageFake.data["whitelist"] = ["alice"];
+
+    const result = await storageGetByPrefix("blockedOutbox:", ["blockedOutbox"]);
+    expect(result).toEqual({
+      "blockedOutbox:1": { id: "1" },
+      blockedOutbox: [{ id: "legacy" }],
+    });
+  });
+
+  test("CS-11 fast path with getKeys reads only matching keys", async () => {
+    storageFake.data["blockedOutbox:1"] = { id: "1" };
+    storageFake.data["blockedOutbox:2"] = { id: "2" };
+    storageFake.data["blockedAccounts"] = { "1": {} };
+    storageFake.data["whitelist"] = ["alice"];
+
+    Object.defineProperty(chrome.storage.local, "getKeys", {
+      configurable: true,
+      value: (callback: (keys: string[]) => void) => {
+        callback(Object.keys(storageFake.data));
+      },
+    });
+    try {
+      const result = await storageGetByPrefix("blockedOutbox:", ["blockedOutbox"]);
+      expect(result).toEqual({
+        "blockedOutbox:1": { id: "1" },
+        "blockedOutbox:2": { id: "2" },
+      });
+      expect(storageFake.getCalls).toEqual([["blockedOutbox:1", "blockedOutbox:2"]]);
+    } finally {
+      Reflect.deleteProperty(chrome.storage.local, "getKeys");
+    }
+  });
+
+  test("CS-12 fast path with no matching keys resolves empty without calling get", async () => {
+    storageFake.data["blockedAccounts"] = { "1": {} };
+    storageFake.data["whitelist"] = ["alice"];
+
+    Object.defineProperty(chrome.storage.local, "getKeys", {
+      configurable: true,
+      value: (callback: (keys: string[]) => void) => {
+        callback(Object.keys(storageFake.data));
+      },
+    });
+    try {
+      const result = await storageGetByPrefix("blockedOutbox:", ["blockedOutbox"]);
+      expect(result).toEqual({});
+      expect(storageFake.getCalls).toEqual([]);
+    } finally {
+      Reflect.deleteProperty(chrome.storage.local, "getKeys");
+    }
+  });
+
+  test("CS-13 fast path rejects when getKeys yields undefined", async () => {
+    Object.defineProperty(chrome.storage.local, "getKeys", {
+      configurable: true,
+      value: (callback: (keys: string[] | undefined) => void) => {
+        callback(undefined);
+      },
+    });
+    try {
+      await expect(storageGetByPrefix("blockedOutbox:")).rejects.toThrow(
+        "chrome.storage.local read failed",
+      );
+    } finally {
+      Reflect.deleteProperty(chrome.storage.local, "getKeys");
+    }
+  });
+
+  test("CS-14 fast path rejects when get fails after getKeys succeeds", async () => {
+    storageFake.data["blockedOutbox:1"] = { id: "1" };
+    storageFake.failNextGet = true;
+
+    Object.defineProperty(chrome.storage.local, "getKeys", {
+      configurable: true,
+      value: (callback: (keys: string[]) => void) => {
+        callback(Object.keys(storageFake.data));
+      },
+    });
+    try {
+      await expect(storageGetByPrefix("blockedOutbox:")).rejects.toThrow(
+        "chrome.storage.local read failed",
+      );
+    } finally {
+      Reflect.deleteProperty(chrome.storage.local, "getKeys");
+    }
   });
 });

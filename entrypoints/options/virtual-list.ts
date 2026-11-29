@@ -33,6 +33,8 @@ export function createVirtualList<T>(opts: VirtualListOptions<T>): VirtualList<T
   const getViewportHeight = opts.getViewportHeight ?? (() => container.clientHeight);
 
   let items: T[] = [];
+  let renderedStart = -1;
+  let renderedEnd = -1;
 
   const topSpacer = document.createElement("div");
   topSpacer.setAttribute("aria-hidden", "true");
@@ -67,6 +69,8 @@ export function createVirtualList<T>(opts: VirtualListOptions<T>): VirtualList<T
         : undefined;
 
     const { start, end } = windowBounds();
+    renderedStart = start;
+    renderedEnd = end;
     topSpacer.style.height = `${start * rowHeight}px`;
     bottomSpacer.style.height = `${Math.max(0, (items.length - end) * rowHeight)}px`;
 
@@ -85,7 +89,11 @@ export function createVirtualList<T>(opts: VirtualListOptions<T>): VirtualList<T
     }
   }
 
-  const onScroll = () => render();
+  const onScroll = () => {
+    const { start, end } = windowBounds();
+    if (start === renderedStart && end === renderedEnd) return;
+    render();
+  };
   container.addEventListener("scroll", onScroll);
 
   return {

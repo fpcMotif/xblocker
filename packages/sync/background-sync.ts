@@ -7,26 +7,28 @@
 // after it grows (debounced, so a bulk run becomes one batched push) and on a periodic
 // alarm as a safety net.
 
-import { OUTBOX_STORAGE_KEY } from "../storage/blocked-store";
+import { isOutboxStorageKey } from "../storage/blocked-store";
 import { CLOUD_BACKUP_KEY, storageGet, storageRemove, storageSet } from "../storage/chrome-storage";
-import { WHITELIST_OUTBOX_STORAGE_KEY } from "../storage/whitelist-store";
+import { isWhitelistOutboxStorageKey } from "../storage/whitelist-store";
+import {
+  type AnyAdapterLoader,
+  runAutoCloudSyncAll,
+  type SyncOutcome,
+  withCloudSyncLock,
+} from "./sync-engine";
 
-/** Every synced collection's outbox storage key. The background watcher listens to the
- *  SET, not one hardcoded key: a queued change in either the blocklist or the
- *  whitelist outbox is the signal that a cloud sync is worth scheduling. */
-export const SYNCED_OUTBOX_KEYS: readonly string[] = [
-  OUTBOX_STORAGE_KEY,
-  WHITELIST_OUTBOX_STORAGE_KEY,
-];
-
-/** Whether a chrome.storage change key is one of the synced collections' outboxes. */
+/** Whether a chrome.storage change key belongs to a synced collection's outbox. Each
+ *  outbox keeps one key per queued change, so the watcher matches by key family, not
+ *  one hardcoded key: a queued change in either the blocklist or the whitelist outbox
+ *  is the signal that a cloud sync is worth scheduling. */
 export function isSyncedOutboxKey(key: string): boolean {
-  return SYNCED_OUTBOX_KEYS.includes(key);
+  return isOutboxStorageKey(key) || isWhitelistOutboxStorageKey(key);
 }
 
 export const OUTBOX_SYNC_DEBOUNCE_MS = 10_000;
 export const PERIODIC_SYNC_ALARM = "xblocker-cloud-sync";
 export const PERIODIC_SYNC_MINUTES = 30;
+export const BACKGROUND_SYNC_STALE_MS = 6 * 60 * 60 * 1000;
 
 /** Persisted deadline for the debounced sync, so it survives MV3 service-worker
  *  eviction: the in-memory setTimeout dies with the worker, but this timestamp does
@@ -69,6 +71,7 @@ function writeSyncDueAt(at: number | undefined): Promise<void> {
 
 export function createBackgroundSyncScheduler(deps: BackgroundSyncDeps): BackgroundSyncScheduler {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let changeSeq = 0;
   const debounceMs = deps.debounceMs ?? OUTBOX_SYNC_DEBOUNCE_MS;
   const now = deps.now ?? Date.now;
   const readDueAt = deps.readDueAt ?? readSyncDueAt;
@@ -83,14 +86,18 @@ export function createBackgroundSyncScheduler(deps: BackgroundSyncDeps): Backgro
   }
 
   async function syncIfEnabled(): Promise<void> {
+    const startedSeq = changeSeq;
     try {
       // Captured before the push so the clear below can tell the debounce this sync
       // settles apart from one re-armed mid-flight: a re-arm means actions queued
       // after this sync read the outbox, and its due-at must survive to fire later.
       const settling = await readDueAt();
-      if (!(await deps.isEnabled())) return;
+      if (!(await deps.isEnabled())) {
+        if (settling !== undefined) await writeDueAt(undefined);
+        return;
+      }
       await deps.sync();
-      if (settling !== undefined && (await readDueAt()) === settling) {
+      if (settling !== undefined && changeSeq === startedSeq && (await readDueAt()) === settling) {
         await writeDueAt(undefined);
       }
     } catch (error) {
@@ -122,8 +129,13 @@ export function createBackgroundSyncScheduler(deps: BackgroundSyncDeps): Backgro
 
   return {
     onOutboxChanged() {
-      void writeDueAt(now() + debounceMs);
-      armTimer(debounceMs);
+      const seq = ++changeSeq;
+      void (async () => {
+        if (!(await deps.isEnabled())) return;
+        if (seq !== changeSeq) return;
+        void writeDueAt(now() + debounceMs);
+        armTimer(debounceMs);
+      })();
     },
     onAlarm(name) {
       if (name === PERIODIC_SYNC_ALARM) {
@@ -135,10 +147,29 @@ export function createBackgroundSyncScheduler(deps: BackgroundSyncDeps): Backgro
       void catchUpIfDue();
     },
     cancel() {
+      changeSeq += 1;
       if (timer !== null) clearTimeout(timer);
       timer = null;
     },
   };
+}
+
+/** The background worker's one sync: held under the cross-context cloud lock, with the
+ *  opt-in flag re-read once the lock is held. A wipe in the options page holds the same
+ *  lock and turns backup off before it releases it, so a sync that queued behind the
+ *  wipe bows out instead of pushing into the cloud the user just deleted. */
+export function runBackgroundCloudSync(
+  loadAdapter?: AnyAdapterLoader,
+): Promise<SyncOutcome | { status: "skipped" }> {
+  return withCloudSyncLock(async () =>
+    runAutoCloudSyncAll(
+      await readCloudBackupEnabled(),
+      Date.now,
+      loadAdapter,
+      undefined,
+      BACKGROUND_SYNC_STALE_MS,
+    ),
+  );
 }
 
 /** Read the cloud backup opt-in flag. */

@@ -53,7 +53,7 @@ describe("reply-bar block recording", () => {
     const result = await hooks.blockTweet(tweetArticle);
     expect(result).toEqual({ status: "blocked", username: "spammer" });
 
-    const account = await blockedStore.get("999");
+    const account = (await blockedStore.list()).find((entry) => entry.key === "999");
     expect(account?.xUserId).toBe("999");
     expect(account?.idUnknown).toBe(false);
     expect(account?.handle).toBe("RealName");
@@ -66,7 +66,7 @@ describe("reply-bar block recording", () => {
 
     await hooks.blockTweet(tweetArticle);
 
-    const account = await blockedStore.get("12345");
+    const account = (await blockedStore.list()).find((entry) => entry.key === "12345");
     expect(account?.xUserId).toBe("12345");
     expect(account?.blockCount).toBe(1);
   });
@@ -77,7 +77,7 @@ describe("reply-bar block recording", () => {
 
     await hooks.blockTweet(tweetArticle);
 
-    const account = await blockedStore.get("@spammer");
+    const account = (await blockedStore.list()).find((entry) => entry.key === "@spammer");
     expect(account?.idUnknown).toBe(true);
     expect(account?.handle).toBe("spammer");
     expect(account?.blockCount).toBe(1);
@@ -102,7 +102,7 @@ describe("reply-bar block recording", () => {
     const result = await hooks.muteTweet(tweetArticle);
     expect(result).toEqual({ status: "muted", username: "noisy" });
 
-    const account = await blockedStore.get("@noisy");
+    const account = (await blockedStore.list()).find((entry) => entry.key === "@noisy");
     expect(account?.muteCount).toBe(1);
     expect(account?.idUnknown).toBe(true);
   });
@@ -113,7 +113,7 @@ describe("reply-bar block recording", () => {
 
     await hooks.blockTweet(tweetArticle);
 
-    const account = await blockedStore.get("@spammer");
+    const account = (await blockedStore.list()).find((entry) => entry.key === "@spammer");
     expect(account?.idUnknown).toBe(true);
     expect(account?.blockCount).toBe(1);
   });

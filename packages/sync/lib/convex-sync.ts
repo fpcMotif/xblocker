@@ -12,9 +12,6 @@
 // Configuration (build-time env, e.g. a .env file WXT/Vite picks up):
 //   VITE_CONVEX_URL — your deployment URL, e.g. https://your-app-123.convex.cloud
 
-import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference } from "convex/server";
-
 import {
   outboxItemToRecordArgs,
   outboxToRecordBatches,
@@ -31,48 +28,73 @@ import type { CloudAdapter } from "../sync-engine";
 // one import site while probes reach the chunk-free module directly.
 export { isCloudConfigured };
 
-// The Convex `listBlocked` query returns exactly the shape the local store's mergeRemote
+// The Convex `listBlockedPage` query returns, page by page, exactly the shape the local store's mergeRemote
 // consumes, so re-export the single definition rather than maintaining a twin here.
 export type { RemoteAccount };
 
 // Reference Convex functions by name so this bundle does not depend on the generated
 // `convex/_generated/api`, which only exists after `npx convex dev`.
-const recordActionRef = makeFunctionReference<"mutation", RecordActionArgs, null>(
-  "blocked:recordAction",
-);
-const recordActionsRef = makeFunctionReference<"mutation", { actions: RecordActionArgs[] }, null>(
-  "blocked:recordActions",
-);
-const listBlockedRef = makeFunctionReference<"query", Record<string, never>, RemoteAccount[]>(
-  "blocked:listBlocked",
-);
-const clearOwnerRef = makeFunctionReference<"mutation", Record<string, never>, null>(
-  "blocked:clearOwner",
-);
-const upsertWhitelistEntriesRef = makeFunctionReference<
-  "mutation",
-  { entries: WhitelistUpsertArgs[] },
-  null
->("whitelist:upsertWhitelistEntries");
-const listWhitelistRef = makeFunctionReference<
-  "query",
-  Record<string, never>,
-  RemoteWhitelistEntry[]
->("whitelist:listWhitelist");
+type PaginationArgs = { paginationOpts: { numItems: number; cursor: string | null } };
+type BlockedPage = { page: RemoteAccount[]; isDone: boolean; continueCursor: string };
+type WhitelistPage = { page: RemoteWhitelistEntry[]; isDone: boolean; continueCursor: string };
+type ConvexReply<T> = { status: "success"; value: T } | { status: "error"; errorMessage: string };
 
-let httpClient: { url: string; client: ConvexHttpClient } | undefined;
-function client(): ConvexHttpClient {
+const UDF_FAILED_STATUS = 560;
+
+export async function callConvex<T>(
+  kind: "query" | "mutation",
+  path: string,
+  args: object,
+): Promise<T> {
   const url = readConvexUrl();
   if (!url) {
     throw new Error("Convex deployment URL is not configured (set VITE_CONVEX_URL).");
   }
-  // Keyed by URL, not first-seen: tests delete/restore VITE_CONVEX_URL, and a client
-  // built against a previous value must not keep talking to the old deployment.
-  if (httpClient?.url !== url) {
-    httpClient = { url, client: new ConvexHttpClient(url) };
+  const response = await fetch(`${url.replace(/\/+$/, "")}/api/${kind}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path, args, format: "json" }),
+  });
+  if (!response.ok && response.status !== UDF_FAILED_STATUS) {
+    throw new Error(await response.text());
   }
-  return httpClient.client;
+  const reply: unknown = await response.json();
+  if (!isConvexReply<T>(reply)) {
+    throw new Error(`Unexpected Convex reply from ${path}`);
+  }
+  if (reply.status === "success") {
+    return reply.value;
+  }
+  throw new Error(reply.errorMessage);
 }
+
+function isConvexReply<T>(reply: unknown): reply is ConvexReply<T> {
+  if (typeof reply !== "object" || reply === null || !("status" in reply)) {
+    return false;
+  }
+  return (
+    (reply.status === "success" && "value" in reply) ||
+    (reply.status === "error" && "errorMessage" in reply && typeof reply.errorMessage === "string")
+  );
+}
+
+const convex = {
+  recordAction: (args: RecordActionArgs) =>
+    callConvex<null>("mutation", "blocked:recordAction", args),
+  recordActions: (args: { actions: RecordActionArgs[] }) =>
+    callConvex<null>("mutation", "blocked:recordActions", args),
+  listBlockedPage: (args: PaginationArgs) =>
+    callConvex<BlockedPage>("query", "blocked:listBlockedPage", args),
+  clearOwner: () => callConvex<boolean>("mutation", "blocked:clearOwner", {}),
+  upsertWhitelistEntries: (args: { entries: WhitelistUpsertArgs[] }) =>
+    callConvex<null>("mutation", "whitelist:upsertWhitelistEntries", args),
+  listWhitelist: () => callConvex<RemoteWhitelistEntry[]>("query", "whitelist:listWhitelist", {}),
+  listWhitelistPage: (args: PaginationArgs) =>
+    callConvex<WhitelistPage>("query", "whitelist:listWhitelistPage", args),
+};
+
+/** Accounts per pull page. Convex caps a returned array at 8,192 items. */
+const PULL_PAGE_SIZE = 1000;
 
 /** Items per batched `recordActions` call. Well under Convex's per-mutation read/write
  *  limits (each item costs one index read plus at most three writes). */
@@ -91,13 +113,17 @@ function isMissingFunctionError(error: unknown): boolean {
  *  mutation. The OutboxItem -> args mapping lives in cloud-wire
  *  (`outboxToRecordBatches`) so it is unit-tested; this is the thin live-Convex I/O
  *  wrapper around it. */
-export async function pushOutbox(items: OutboxItem[]): Promise<string[]> {
+export async function pushOutbox(
+  items: OutboxItem[],
+  onAccepted?: (actionIds: string[]) => Promise<void>,
+): Promise<string[]> {
   const synced: string[] = [];
   let batchUnsupported = false;
   for (const batch of outboxToRecordBatches(items, PUSH_BATCH_SIZE)) {
     if (!batchUnsupported) {
       try {
-        await client().mutation(recordActionsRef, { actions: batch.args });
+        await convex.recordActions({ actions: batch.args });
+        await onAccepted?.(batch.actionIds);
         synced.push(...batch.actionIds);
         continue;
       } catch (error) {
@@ -106,16 +132,28 @@ export async function pushOutbox(items: OutboxItem[]): Promise<string[]> {
       }
     }
     for (const item of batch.items) {
-      await client().mutation(recordActionRef, outboxItemToRecordArgs(item));
+      await convex.recordAction(outboxItemToRecordArgs(item));
+      await onAccepted?.([item.action.actionId]);
       synced.push(item.action.actionId);
     }
   }
   return synced;
 }
 
-/** Pull all blocked accounts from Convex. */
+/** Pull all blocked accounts from Convex, one page at a time. */
 export async function pullBlocked(): Promise<RemoteAccount[]> {
-  return client().query(listBlockedRef, {});
+  const accounts: RemoteAccount[] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    const result: BlockedPage = await convex.listBlockedPage({
+      paginationOpts: { numItems: PULL_PAGE_SIZE, cursor },
+    });
+    accounts.push(...result.page);
+    if (result.isDone) {
+      return accounts;
+    }
+    cursor = result.continueCursor;
+  }
 }
 
 /** Delete every cloud row ("delete my cloud data"). Throws when the deployment URL is
@@ -128,7 +166,9 @@ export async function clearCloud(): Promise<void> {
   if (!isCloudConfigured()) {
     throw new Error("Convex deployment URL is not configured (set VITE_CONVEX_URL).");
   }
-  await client().mutation(clearOwnerRef, {});
+  while (!(await convex.clearOwner())) {
+    // Each call deletes one batch; repeat until the server reports nothing left.
+  }
 }
 
 /** This adapter, wired to `sync-engine.ts`'s `CloudAdapter` seam: the blocked
@@ -147,10 +187,14 @@ export const convexAdapter = {
  *  its batched mutation, so there is no legacy per-item fallback to mirror here. The
  *  WhitelistOutboxItem -> args mapping lives in whitelist-wire (`whitelistOutboxToBatches`)
  *  so it is unit-tested; this is the thin live-Convex I/O wrapper around it. */
-export async function pushWhitelistOutbox(items: WhitelistOutboxItem[]): Promise<string[]> {
+export async function pushWhitelistOutbox(
+  items: WhitelistOutboxItem[],
+  onAccepted?: (actionIds: string[]) => Promise<void>,
+): Promise<string[]> {
   const synced: string[] = [];
   for (const batch of whitelistOutboxToBatches(items, PUSH_BATCH_SIZE)) {
-    await client().mutation(upsertWhitelistEntriesRef, { entries: batch.args });
+    await convex.upsertWhitelistEntries({ entries: batch.args });
+    await onAccepted?.(batch.actionIds);
     synced.push(...batch.actionIds);
   }
   return synced;
@@ -158,7 +202,30 @@ export async function pushWhitelistOutbox(items: WhitelistOutboxItem[]): Promise
 
 /** Pull all whitelist entries (both statuses) from Convex. */
 export async function pullWhitelist(): Promise<RemoteWhitelistEntry[]> {
-  return client().query(listWhitelistRef, {});
+  const entries: RemoteWhitelistEntry[] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    let result: WhitelistPage;
+    if (cursor === null) {
+      try {
+        result = await convex.listWhitelistPage({
+          paginationOpts: { numItems: PULL_PAGE_SIZE, cursor },
+        });
+      } catch (error) {
+        if (!isMissingFunctionError(error)) throw error;
+        return convex.listWhitelist();
+      }
+    } else {
+      result = await convex.listWhitelistPage({
+        paginationOpts: { numItems: PULL_PAGE_SIZE, cursor },
+      });
+    }
+    entries.push(...result.page);
+    if (result.isDone) {
+      return entries;
+    }
+    cursor = result.continueCursor;
+  }
 }
 
 /** The whitelist collection's adapter. No `clear`: "Wipe cloud data" stays

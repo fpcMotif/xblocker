@@ -84,7 +84,7 @@ function makeAction(input: RecordInput, at: number, actionId: string): BlockActi
     kind: input.kind,
     at,
     source: input.source,
-    ...(input.fromAccount ? { fromAccount: input.fromAccount } : {}),
+    ...(input.fromAccount ? { fromAccount: input.fromAccount } : undefined),
   };
 }
 
@@ -127,7 +127,7 @@ export type AccountRollupInput = {
  * carrying a known id passes `idUnknown: false`, which always clears it); `xUserId`
  * prefers the input's, falling back to the existing one, so a later-learned id is
  * adopted without ever regressing to unknown; the side with the newer `at` wins the
- * display handle; `status` always reflects this action's own kind.
+ * display handle and the `status`, so a late-arriving older action changes neither.
  */
 export function applyAccountRollup(
   existing: AccountRollup | undefined,
@@ -137,7 +137,7 @@ export function applyAccountRollup(
     return {
       handle: input.handle,
       idUnknown: input.idUnknown,
-      ...(input.xUserId ? { xUserId: input.xUserId } : {}),
+      ...(input.xUserId ? { xUserId: input.xUserId } : undefined),
       firstActionAt: input.at,
       lastActionAt: input.at,
       blockCount: input.kind === "block" ? 1 : 0,
@@ -153,12 +153,12 @@ export function applyAccountRollup(
     ...existing,
     handle: isNewer ? input.handle : existing.handle,
     idUnknown: existing.idUnknown && input.idUnknown,
-    ...(xUserId ? { xUserId } : {}),
+    ...(xUserId ? { xUserId } : undefined),
     firstActionAt: Math.min(existing.firstActionAt, input.at),
     lastActionAt: Math.max(existing.lastActionAt, input.at),
     blockCount: existing.blockCount + (input.kind === "block" ? 1 : 0),
     muteCount: existing.muteCount + (input.kind === "mute" ? 1 : 0),
-    status: input.kind === "unblock" ? "unblocked" : "active",
+    status: isNewer ? (input.kind === "unblock" ? "unblocked" : "active") : existing.status,
   };
 }
 
@@ -209,7 +209,7 @@ export function mergeBlockedAccount(
   const rollup = applyAccountRollup(existing, {
     handle,
     idUnknown: !input.xUserId,
-    ...(input.xUserId ? { xUserId: input.xUserId } : {}),
+    ...(input.xUserId ? { xUserId: input.xUserId } : undefined),
     kind: input.kind,
     at,
   });
@@ -218,12 +218,12 @@ export function mergeBlockedAccount(
     ...rollup,
     key:
       existing?.key ??
-      accountKeyFor({ ...(input.xUserId ? { xUserId: input.xUserId } : {}), handle }),
+      accountKeyFor({ ...(input.xUserId ? { xUserId: input.xUserId } : undefined), handle }),
     actions: existing ? [...existing.actions, action] : [action],
   };
 }
 
-/** A rolled-up account snapshot from the cloud — the shape `listBlocked` returns and
+/** A rolled-up account snapshot from the cloud — the row shape `listBlockedPage` returns and
  *  `mergeRemote` folds back in. (Re-exported as `RemoteAccount` from blocked-store.) */
 export type RemoteAccountSnapshot = {
   xUserId: string;
@@ -256,7 +256,7 @@ export function foldAccountSnapshot(
     ...local,
     handle: remoteNewer ? row.handle : local.handle,
     idUnknown: local.idUnknown && row.idUnknown,
-    ...(learnedId ? { xUserId: learnedId } : {}),
+    ...(learnedId ? { xUserId: learnedId } : undefined),
     firstActionAt: Math.min(local.firstActionAt, row.firstActionAt),
     lastActionAt: Math.max(local.lastActionAt, row.lastActionAt),
     blockCount: Math.max(local.blockCount, row.blockCount),

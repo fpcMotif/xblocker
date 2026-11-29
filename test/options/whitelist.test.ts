@@ -8,6 +8,7 @@ import {
   WHITELIST_CONFIRM_WINDOW_MS,
   WHITELIST_IMPORT_MAX,
   WHITELIST_IMPORT_TOO_LARGE_MESSAGE,
+  WHITELIST_ROW_HEIGHT,
   WHITELIST_SEARCH_DEBOUNCE_MS,
 } from "../../entrypoints/options/panes/whitelist.ts";
 import { installManualTimers, settleMicrotasks, type ManualTimers } from "../helpers/timers.ts";
@@ -126,6 +127,15 @@ describe("Whitelist pane", () => {
     ]);
   });
 
+  test("OWL-07b the footer counts handles and follows an add", async () => {
+    storageFake.data["whitelist"] = ["alice", "bob"];
+    await renderWhitelistPane(document.body);
+    expect(document.querySelector(".xb-opt-footer-count")?.textContent).toBe("2 handles");
+
+    await submitAdd("carol");
+    expect(document.querySelector(".xb-opt-footer-count")?.textContent).toBe("3 handles");
+  });
+
   test("OWL-08 adding a valid handle appends a row and clears the input", async () => {
     await renderWhitelistPane(document.body);
     await submitAdd("newhandle");
@@ -172,13 +182,13 @@ describe("Whitelist pane", () => {
 
     searchInput().value = "ali";
     searchInput().dispatchEvent(new Event("input", { bubbles: true }));
-    await new Promise((resolve) => setTimeout(resolve, WHITELIST_SEARCH_DEBOUNCE_MS + 10));
+    await Bun.sleep(WHITELIST_SEARCH_DEBOUNCE_MS + 10);
     expect(rows()).toHaveLength(1);
     expect(rows()[0]?.textContent).toContain("alice");
 
     searchInput().value = "zzz";
     searchInput().dispatchEvent(new Event("input", { bubbles: true }));
-    await new Promise((resolve) => setTimeout(resolve, WHITELIST_SEARCH_DEBOUNCE_MS + 10));
+    await Bun.sleep(WHITELIST_SEARCH_DEBOUNCE_MS + 10);
     expect(rows()).toHaveLength(0);
     expect(document.body.textContent).toContain('No handles match "zzz".');
   });
@@ -313,5 +323,146 @@ describe("Whitelist pane", () => {
     searchInput().value = "a";
     searchInput().dispatchEvent(new Event("input", { bubbles: true }));
     expect(() => handle.destroy()).not.toThrow();
+  });
+
+  test("OWL-25 renders only visible window rows for 5,000 handles", async () => {
+    storageFake.data["whitelist"] = Array.from({ length: 5000 }, (_, i) => `user_${i}`);
+    await renderWhitelistPane(document.body, { getViewportHeight: () => 360 });
+
+    expect(rows().length).toBeLessThan(60);
+    expect(rows()[0]?.textContent).toContain("@user_0");
+  });
+
+  test("OWL-26 searching 5,000 handles keeps rendered rows bounded and updates footer", async () => {
+    storageFake.data["whitelist"] = Array.from({ length: 5000 }, (_, i) => `User_${i}`);
+    await renderWhitelistPane(document.body, { getViewportHeight: () => 360 });
+
+    searchInput().value = "user_10";
+    searchInput().dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(WHITELIST_SEARCH_DEBOUNCE_MS + 10);
+
+    expect(rows().length).toBeLessThan(60);
+    expect(document.querySelector(".xb-opt-footer-count")?.textContent).toBe("111 of 5000 handles");
+  });
+
+  test("OWL-27 scrolling renders index 1000", async () => {
+    storageFake.data["whitelist"] = Array.from({ length: 5000 }, (_, i) => `user_${i}`);
+    await renderWhitelistPane(document.body, { getViewportHeight: () => 360 });
+
+    const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
+    scroll.scrollTop = WHITELIST_ROW_HEIGHT * 1000;
+    scroll.dispatchEvent(new Event("scroll"));
+
+    expect(rows().some((row) => row.textContent?.includes("@user_1000"))).toBe(true);
+  });
+
+  test("OWL-28 confirm state survives scroll re-render, switches when clicking another row, and commits on second click", async () => {
+    storageFake.data["settings"] = { confirmDestructiveActions: true };
+    storageFake.data["whitelist"] = Array.from({ length: 5000 }, (_, i) => `user_${i}`);
+    const timers = installManualTimers();
+    try {
+      await renderWhitelistPane(document.body, { getViewportHeight: () => 360 });
+      const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
+
+      removeButton(0).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(removeButton(0).textContent).toBe("Confirm?");
+
+      removeButton(1).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(removeButton(0).dataset["confirming"]).toBe("false");
+      expect(removeButton(1).textContent).toBe("Confirm?");
+
+      scroll.scrollTop = WHITELIST_ROW_HEIGHT * 1000;
+      scroll.dispatchEvent(new Event("scroll"));
+      scroll.scrollTop = 0;
+      scroll.dispatchEvent(new Event("scroll"));
+
+      expect(removeButton(1).dataset["confirming"]).toBe("true");
+      expect(removeButton(1).textContent).toBe("Confirm?");
+
+      removeButton(1).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settleMicrotasks();
+
+      expect(document.querySelector(".xb-opt-footer-count")?.textContent).toBe("4999 handles");
+      expect(
+        rows().some((row) => row.querySelector(".xb-opt-cell-handle")?.textContent === "@user_1"),
+      ).toBe(false);
+    } finally {
+      timers.uninstall();
+    }
+  });
+
+  test("OWL-29 confirm-off removes in one click and ignores clicks inside scroll outside buttons or in-flight removals", async () => {
+    storageFake.data["settings"] = { confirmDestructiveActions: false };
+    storageFake.data["whitelist"] = ["alice", "bob"];
+    await renderWhitelistPane(document.body, { getViewportHeight: () => 360 });
+
+    const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
+    scroll.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    const getBefore = storageFake.getCalls.length;
+    storageFake.useManualDispatch();
+    try {
+      removeButton(0).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      removeButton(0).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settleMicrotasks();
+      expect(storageFake.getCalls.slice(getBefore)).toHaveLength(1);
+      while (storageFake.pendingCount() > 0) {
+        storageFake.flush();
+        await settleMicrotasks();
+      }
+    } finally {
+      while (storageFake.pendingCount() > 0) {
+        storageFake.flush();
+        await settleMicrotasks();
+      }
+      storageFake.reset();
+    }
+
+    expect(document.querySelector(".xb-opt-footer-count")?.textContent).toBe("1 handle");
+  });
+
+  test("OWL-30 confirm state expires after WHITELIST_CONFIRM_WINDOW_MS", async () => {
+    storageFake.data["settings"] = { confirmDestructiveActions: true };
+    storageFake.data["whitelist"] = ["alice"];
+    const timers = installManualTimers();
+    try {
+      await renderWhitelistPane(document.body, { getViewportHeight: () => 360 });
+      removeButton(0).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(removeButton(0).textContent).toBe("Confirm?");
+      expect(timers.pendingDelays()).toEqual([WHITELIST_CONFIRM_WINDOW_MS]);
+
+      timers.flush();
+      expect(removeButton(0).dataset["confirming"]).toBe("false");
+    } finally {
+      timers.uninstall();
+    }
+  });
+
+  test("OWL-31 adding a handle scrolls to the end and renders the new row", async () => {
+    storageFake.data["whitelist"] = Array.from({ length: 100 }, (_, i) => `user_${i}`);
+    await renderWhitelistPane(document.body, { getViewportHeight: () => 360 });
+
+    await submitAdd("final_handle");
+
+    const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
+    expect(scroll.scrollTop).toBeGreaterThan(0);
+    expect(rows().some((row) => row.textContent?.includes("@final_handle"))).toBe(true);
+  });
+
+  test("OWL-32 destroy() clears a pending confirm timer and removes the scroll listener", async () => {
+    storageFake.data["settings"] = { confirmDestructiveActions: true };
+    storageFake.data["whitelist"] = ["alice"];
+    const timers = installManualTimers();
+    try {
+      const handle = await renderWhitelistPane(document.body, { getViewportHeight: () => 360 });
+      const scroll = document.querySelector<HTMLElement>(".xb-opt-table-scroll")!;
+      removeButton(0).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      handle.destroy();
+
+      timers.flush();
+      expect(() => scroll.dispatchEvent(new Event("scroll"))).not.toThrow();
+    } finally {
+      timers.uninstall();
+    }
   });
 });

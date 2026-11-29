@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { applyWhitelistUpsert } from "../packages/storage/whitelist-merge";
@@ -74,5 +75,30 @@ export const listWhitelist = query({
       status: entry.status,
       updatedAt: entry.updatedAt,
     }));
+  },
+});
+
+export const listWhitelistPage = query({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: v.object({
+    page: v.array(remoteWhitelistEntryValidator),
+    isDone: v.boolean(),
+    continueCursor: v.string(),
+  }),
+  handler: async (ctx, args) => {
+    const result = await ctx.db
+      .query("whitelistEntries")
+      .withIndex("by_owner", (q) => q.eq("owner", OWNER))
+      .paginate(args.paginationOpts);
+
+    return {
+      page: result.page.map((entry) => ({
+        handle: entry.handle,
+        status: entry.status,
+        updatedAt: entry.updatedAt,
+      })),
+      isDone: result.isDone,
+      continueCursor: result.continueCursor,
+    };
   },
 });

@@ -29,8 +29,12 @@ import {
   WHITELIST_SYNC_META_KEY,
   type CloudAdapter,
   type SyncedCollection,
+  CLOUD_SYNC_LOCK,
+  isCloudBackupStillOn,
+  withCloudSyncLock,
 } from "../sync-engine.ts";
-import type { OutboxItem, RemoteAccount } from "../../storage/blocked-store.ts";
+import { settleMicrotasks } from "../../../test/helpers/timers.ts";
+import { outboxItemKey, type OutboxItem, type RemoteAccount } from "../../storage/blocked-store.ts";
 import type { RemoteWhitelistEntry, WhitelistOutboxItem } from "../../storage/whitelist-store.ts";
 import { CLOUD_BACKUP_KEY } from "../../storage/chrome-storage.ts";
 import { resetTestEnvironment, storageFake } from "../../../test/setup.ts";
@@ -59,7 +63,10 @@ const acceptAll = (items: Array<OutboxItem | WhitelistOutboxItem>) =>
 function makeAdapter(
   overrides: {
     configured?: boolean;
-    push?: (items: OutboxItem[]) => Promise<string[]>;
+    push?: (
+      items: OutboxItem[],
+      onAccepted?: (actionIds: string[]) => Promise<void>,
+    ) => Promise<string[]>;
     pull?: () => Promise<RemoteAccount[]>;
   } = {},
 ) {
@@ -70,9 +77,11 @@ function makeAdapter(
       calls.isConfigured += 1;
       return configured;
     },
-    async push(items) {
+    async push(items, onAccepted) {
       calls.push += 1;
-      return overrides.push ? overrides.push(items) : items.map((item) => item.action.actionId);
+      return overrides.push
+        ? overrides.push(items, onAccepted)
+        : items.map((item) => item.action.actionId);
     },
     async pull() {
       calls.pull += 1;
@@ -125,6 +134,13 @@ describe("shouldAutoSync", () => {
     expect(shouldAutoSync(true, 0, {}, 1000)).toBe(true); // never synced
     expect(shouldAutoSync(true, 0, { lastSyncAt: 1000 }, 1000 + SYNC_STALE_MS)).toBe(false);
     expect(shouldAutoSync(true, 0, { lastSyncAt: 1000 }, 1001 + SYNC_STALE_MS)).toBe(true);
+  });
+
+  test("SE-03b honors a custom staleness window while keeping pending work immediate", () => {
+    const sixHours = 6 * 60 * 60 * 1000;
+    expect(shouldAutoSync(true, 0, { lastSyncAt: 0 }, SYNC_STALE_MS + 1)).toBe(true);
+    expect(shouldAutoSync(true, 0, { lastSyncAt: 0 }, SYNC_STALE_MS + 1, sixHours)).toBe(false);
+    expect(shouldAutoSync(true, 1, { lastSyncAt: 0 }, 1, sixHours)).toBe(true);
   });
 });
 
@@ -186,7 +202,7 @@ describe("runCloudSync", () => {
     expect(calls).toEqual({ isConfigured: 1, push: 1, pull: 1 });
     expect(storageFake.data["blockedOutbox"]).toEqual([]);
     expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 12345 });
-    expect(storageFake.data["blockedAccounts"]).toMatchObject({ "2": { handle: "other" } });
+    expect(storageFake.data["blockedAccount:2"]).toMatchObject({ handle: "other" });
   });
 
   test("SE-07 skips the push round-trip entirely when nothing is queued", async () => {
@@ -198,6 +214,48 @@ describe("runCloudSync", () => {
     );
     expect(outcome).toEqual({ status: "synced", pushed: 0, pulled: 0, at: 99 });
     expect(calls).toEqual({ isConfigured: 1, push: 0, pull: 1 });
+  });
+
+  test("SE-10 a push failure mid-stream keeps batches already reported via onAccepted drained", async () => {
+    storageFake.data[outboxItemKey("a1")] = pendingItem("a1");
+    storageFake.data[outboxItemKey("a2")] = pendingItem("a2");
+    storageFake.data[outboxItemKey("a3")] = pendingItem("a3");
+    storageFake.data[outboxItemKey("a4")] = pendingItem("a4");
+
+    const { adapter } = makeAdapter({
+      push: async (_items, onAccepted) => {
+        await onAccepted?.(["a1", "a2"]);
+        throw new Error("batch 2 failed");
+      },
+    });
+
+    await expect(
+      runCloudSync(
+        blockedCollection,
+        () => 100,
+        () => Promise.resolve(adapter),
+      ),
+    ).rejects.toThrow("batch 2 failed");
+
+    const remaining = (await blockedCollection.store.pending()).map((item) => item.action.actionId);
+    expect(remaining).toEqual(["a3", "a4"]);
+  });
+
+  test("SE-11 an adapter that ignores onAccepted and returns all ids still drains the outbox", async () => {
+    storageFake.data[outboxItemKey("a1")] = pendingItem("a1");
+    storageFake.data[outboxItemKey("a2")] = pendingItem("a2");
+
+    const { adapter } = makeAdapter({
+      push: async (items) => items.map((item) => item.action.actionId),
+    });
+
+    const outcome = await runCloudSync(
+      blockedCollection,
+      () => 200,
+      () => Promise.resolve(adapter),
+    );
+    expect(outcome).toEqual({ status: "synced", pushed: 2, pulled: 0, at: 200 });
+    expect(await blockedCollection.store.pending()).toEqual([]);
   });
 
   test("SE-08 the default loadAdapter param falls back to the real convex-sync module and short-circuits when unconfigured (no network)", async () => {
@@ -644,6 +702,58 @@ describe("readCloudDisplayState", () => {
       meta: {},
       pendingCount: 2,
     });
+  });
+});
+
+describe("withCloudSyncLock", () => {
+  test("LK-01 without Web Locks, a second task waits until the first settles", async () => {
+    const order: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    const first = withCloudSyncLock(async () => {
+      order.push("first:start");
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      order.push("first:end");
+      throw new Error("first failed");
+    });
+    const second = withCloudSyncLock(async () => {
+      order.push("second");
+      return "ok";
+    });
+    await settleMicrotasks();
+    expect(order).toEqual(["first:start"]);
+
+    releaseFirst?.();
+    await expect(first).rejects.toThrow("first failed");
+    // A failed holder must not wedge the next one.
+    expect(await second).toBe("ok");
+    expect(order).toEqual(["first:start", "first:end", "second"]);
+  });
+
+  test("LK-02 uses the shared Web Lock when the runtime has one", async () => {
+    const requested: string[] = [];
+    const locks = {
+      request: (name: string, task: () => Promise<unknown>) => {
+        requested.push(name);
+        return task();
+      },
+    };
+    Object.defineProperty(navigator, "locks", { value: locks, configurable: true });
+    try {
+      expect(await withCloudSyncLock(async () => 7)).toBe(7);
+      expect(requested).toEqual([CLOUD_SYNC_LOCK]);
+    } finally {
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  });
+
+  test("LK-03 isCloudBackupStillOn treats only an explicit false as off", async () => {
+    expect(await isCloudBackupStillOn()).toBe(true);
+    storageFake.data["cloudBackup"] = true;
+    expect(await isCloudBackupStillOn()).toBe(true);
+    storageFake.data["cloudBackup"] = false;
+    expect(await isCloudBackupStillOn()).toBe(false);
   });
 });
 
