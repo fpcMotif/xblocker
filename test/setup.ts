@@ -276,7 +276,20 @@ export function setWindowLocation(href: string): void {
     writable: true,
   });
   g.location = fakeLocation;
+  for (const listener of navigationListeners) {
+    listener();
+  }
 }
+
+const navigationListeners = new Set<() => void>();
+g.navigation = {
+  addEventListener: (type: string, listener: () => void) => {
+    if (type === "currententrychange") navigationListeners.add(listener);
+  },
+  removeEventListener: (_type: string, listener: () => void) => {
+    navigationListeners.delete(listener);
+  },
+};
 
 /** Override document.cookie with a fixed cookie string. */
 export function setDocumentCookie(value: string): void {
@@ -293,6 +306,7 @@ export function resetTestEnvironment(): void {
     observer.disconnect();
   }
   activeObservers.clear();
+  navigationListeners.clear();
 
   const doc = happyDocument;
   doc.body.innerHTML = "";
