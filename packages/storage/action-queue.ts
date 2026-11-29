@@ -119,7 +119,8 @@ export function createActionQueue(opts: { now?: () => number } = {}): ActionQueu
             .filter((item) => item.state === "pending")
             .map((item) => actionQueueItemId(item.kind, item.handle)),
         );
-        const queuedAt = now();
+        const enqueuedAt = now();
+        let queuedAt = Math.max(enqueuedAt, ...existing.map((item) => item.queuedAt + 1));
         const created: QueuedAction[] = [];
         const write: Record<string, unknown> = {};
 
@@ -134,11 +135,12 @@ export function createActionQueue(opts: { now?: () => number } = {}): ActionQueu
             source: input.source,
             queuedAt,
             attempts: 0,
-            notBefore: queuedAt,
+            notBefore: enqueuedAt,
             state: "pending",
           };
           created.push(action);
           write[actionQueueItemKey(action.id)] = action;
+          queuedAt += 1;
         }
 
         if (created.length > 0) {

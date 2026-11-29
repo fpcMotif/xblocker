@@ -168,43 +168,37 @@ describe("ActionQueue", () => {
     );
   });
 
-  test.failing(
-    "one enqueue drains in the order given when storage returns keys sorted",
-    async () => {
-      storageFake.reset();
-      sortKeysOnWholeAreaReads();
-      const queue = createActionQueue({ now: () => 0 });
-      await queue.enqueue([
-        { kind: "block", handle: "zed", source: "reply-bar" },
-        { kind: "block", handle: "amy", source: "reply-bar" },
-      ]);
-      expect((await queue.nextDue())?.handle).toBe("zed");
-    },
-  );
+  test("one enqueue drains in the order given when storage returns keys sorted", async () => {
+    storageFake.reset();
+    sortKeysOnWholeAreaReads();
+    const queue = createActionQueue({ now: () => 0 });
+    await queue.enqueue([
+      { kind: "block", handle: "zed", source: "reply-bar" },
+      { kind: "block", handle: "amy", source: "reply-bar" },
+    ]);
+    expect((await queue.nextDue())?.handle).toBe("zed");
+  });
 
-  test.failing(
-    "one enqueue drains in the order given when storage returns keys sorted, seeded property",
-    async () => {
-      sortKeysOnWholeAreaReads();
-      await fc.assert(
-        fc.asyncProperty(
-          fc.uniqueArray(fc.stringMatching(/^[a-z]{1,3}$/), { minLength: 1, maxLength: 4 }),
-          async (handles) => {
-            storageFake.reset();
-            const queue = createActionQueue({ now: () => 0 });
-            await queue.enqueue(
-              handles.map((handle) => ({ kind: "block", handle, source: "reply-bar" })),
-            );
-            const drained: string[] = [];
-            for (let next = await queue.nextDue(); next; next = await queue.nextDue()) {
-              drained.push(next.handle);
-              await queue.markDone(next.id);
-            }
-            expect(drained).toEqual(handles);
-          },
-        ),
-        RUNS,
-      );
-    },
-  );
+  test("one enqueue drains in the order given when storage returns keys sorted, seeded property", async () => {
+    sortKeysOnWholeAreaReads();
+    await fc.assert(
+      fc.asyncProperty(
+        fc.uniqueArray(fc.stringMatching(/^[a-z]{1,3}$/), { minLength: 1, maxLength: 4 }),
+        async (handles) => {
+          storageFake.reset();
+          const queue = createActionQueue({ now: () => 0 });
+          await queue.enqueue(
+            handles.map((handle) => ({ kind: "block", handle, source: "reply-bar" })),
+          );
+          const drained: string[] = [];
+          for (let next = await queue.nextDue(); next; next = await queue.nextDue()) {
+            drained.push(next.handle);
+            await queue.markDone(next.id);
+          }
+          expect(drained).toEqual(handles);
+        },
+      ),
+      RUNS,
+    );
+  });
 });

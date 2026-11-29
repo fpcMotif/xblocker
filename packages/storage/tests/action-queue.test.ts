@@ -44,7 +44,7 @@ describe("createActionQueue", () => {
         kind: "mute",
         handle: "spammer2",
         source: "auto",
-        queuedAt: 1000,
+        queuedAt: 1001,
         attempts: 0,
         notBefore: 1000,
         state: "pending",
@@ -77,7 +77,7 @@ describe("createActionQueue", () => {
     expect(skippedOnly).toEqual([]);
   });
 
-  test("AQ-03 nextDue returns oldest pending item whose notBefore <= now, else undefined", async () => {
+  test("AQ-03 nextDue returns the first-enqueued pending item whose notBefore <= now, else undefined", async () => {
     let clock = 100;
     const queue = createActionQueue({
       now: () => clock,
@@ -92,7 +92,7 @@ describe("createActionQueue", () => {
 
     expect((await queue.nextDue(50))?.handle).toBeUndefined();
     expect((await queue.nextDue(100))?.handle).toBe("older");
-    expect((await queue.nextDue(400))?.handle).toBe("older");
+    expect((await queue.nextDue(400))?.handle).toBe("newer");
   });
 
   test("AQ-04 markDone removes the item key from storage", async () => {
