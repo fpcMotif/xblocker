@@ -6,6 +6,9 @@ tools/design/results/
 coverage/
 node_modules/
 .parity/
+.artideck/
+.hallmark/
+.impeccable/
 
 # .crx signing key — the extension's identity, never commit it
 .keys/
