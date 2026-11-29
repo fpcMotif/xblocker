@@ -38,11 +38,8 @@ export interface ActionQueue {
   list(): Promise<QueuedAction[]>;
 }
 
-function defaultGenId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+export function actionQueueItemId(kind: "block" | "mute", handle: string): string {
+  return `${kind}:${handle.toLowerCase()}`;
 }
 
 function isActionKind(value: unknown): value is "block" | "mute" {
@@ -102,11 +99,8 @@ async function readQueueItems(): Promise<QueuedAction[]> {
   return items.toSorted((a, b) => a.queuedAt - b.queuedAt);
 }
 
-export function createActionQueue(
-  opts: { now?: () => number; genId?: () => string } = {},
-): ActionQueue {
+export function createActionQueue(opts: { now?: () => number } = {}): ActionQueue {
   const now = opts.now ?? Date.now;
-  const genId = opts.genId ?? defaultGenId;
   let mutationChain: Promise<unknown> = Promise.resolve();
 
   function enqueueMutation<T>(mutate: () => Promise<T>): Promise<T> {
@@ -123,18 +117,18 @@ export function createActionQueue(
         const pendingKeys = new Set(
           existing
             .filter((item) => item.state === "pending")
-            .map((item) => `${item.kind}:${item.handle.toLowerCase()}`),
+            .map((item) => actionQueueItemId(item.kind, item.handle)),
         );
         const queuedAt = now();
         const created: QueuedAction[] = [];
         const write: Record<string, unknown> = {};
 
         for (const input of items) {
-          const dedupKey = `${input.kind}:${input.handle.toLowerCase()}`;
-          if (pendingKeys.has(dedupKey)) continue;
-          pendingKeys.add(dedupKey);
+          const id = actionQueueItemId(input.kind, input.handle);
+          if (pendingKeys.has(id)) continue;
+          pendingKeys.add(id);
           const action: QueuedAction = {
-            id: genId(),
+            id,
             kind: input.kind,
             handle: input.handle,
             source: input.source,

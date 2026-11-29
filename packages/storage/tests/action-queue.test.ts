@@ -16,10 +16,8 @@ describe("createActionQueue", () => {
 
   test("AQ-01 enqueue writes one key per item in a single storage.set and skips empty input", async () => {
     const clock = 1000;
-    let seq = 0;
     const queue = createActionQueue({
       now: () => clock,
-      genId: () => `q-${++seq}`,
     });
 
     expect(await queue.enqueue([])).toEqual([]);
@@ -32,7 +30,7 @@ describe("createActionQueue", () => {
 
     expect(created).toEqual([
       {
-        id: "q-1",
+        id: "block:spammer1",
         kind: "block",
         handle: "spammer1",
         source: "reply-bar",
@@ -42,7 +40,7 @@ describe("createActionQueue", () => {
         state: "pending",
       },
       {
-        id: "q-2",
+        id: "mute:spammer2",
         kind: "mute",
         handle: "spammer2",
         source: "auto",
@@ -54,16 +52,14 @@ describe("createActionQueue", () => {
     ]);
     expect(storageFake.setCalls).toHaveLength(1);
     expect(Object.keys(storageFake.setCalls[0]!).toSorted()).toEqual([
-      actionQueueItemKey("q-1"),
-      actionQueueItemKey("q-2"),
+      actionQueueItemKey("block:spammer1"),
+      actionQueueItemKey("mute:spammer2"),
     ]);
   });
 
   test("AQ-02 enqueue skips duplicate pending handle+kind across existing items and within a batch", async () => {
-    let seq = 0;
     const queue = createActionQueue({
       now: () => 500,
-      genId: () => `q-${++seq}`,
     });
 
     await queue.enqueue([{ kind: "block", handle: "Alice", source: "reply-bar" }]);
@@ -83,10 +79,8 @@ describe("createActionQueue", () => {
 
   test("AQ-03 nextDue returns oldest pending item whose notBefore <= now, else undefined", async () => {
     let clock = 100;
-    let seq = 0;
     const queue = createActionQueue({
       now: () => clock,
-      genId: () => `q-${++seq}`,
     });
 
     expect(await queue.nextDue()).toBeUndefined();
@@ -102,25 +96,21 @@ describe("createActionQueue", () => {
   });
 
   test("AQ-04 markDone removes the item key from storage", async () => {
-    let seq = 0;
     const queue = createActionQueue({
       now: () => 100,
-      genId: () => `q-${++seq}`,
     });
 
     await queue.enqueue([{ kind: "block", handle: "spammer", source: "reply-bar" }]);
-    expect(actionQueueItemKey("q-1") in storageFake.data).toBe(true);
+    expect(actionQueueItemKey("block:spammer") in storageFake.data).toBe(true);
 
-    await queue.markDone("q-1");
-    expect(actionQueueItemKey("q-1") in storageFake.data).toBe(false);
+    await queue.markDone("block:spammer");
+    expect(actionQueueItemKey("block:spammer") in storageFake.data).toBe(false);
     expect(await queue.list()).toEqual([]);
   });
 
   test("AQ-05 markAttemptFailed backs off while below MAX_QUEUE_ATTEMPTS and marks failed at 3", async () => {
-    let seq = 0;
     const queue = createActionQueue({
       now: () => 100,
-      genId: () => `q-${++seq}`,
     });
 
     expect(MAX_QUEUE_ATTEMPTS).toBe(3);
@@ -128,7 +118,7 @@ describe("createActionQueue", () => {
 
     await queue.enqueue([{ kind: "block", handle: "flaky", source: "reply-bar" }]);
 
-    const fail1 = await queue.markAttemptFailed("q-1", "http 500", 200, 500);
+    const fail1 = await queue.markAttemptFailed("block:flaky", "http 500", 200, 500);
     expect(fail1).toMatchObject({
       attempts: 1,
       notBefore: 700,
@@ -136,9 +126,9 @@ describe("createActionQueue", () => {
       lastError: "http 500",
     });
     expect(await queue.nextDue(699)).toBeUndefined();
-    expect((await queue.nextDue(700))?.id).toBe("q-1");
+    expect((await queue.nextDue(700))?.id).toBe("block:flaky");
 
-    const fail2 = await queue.markAttemptFailed("q-1", "http 429", 700, 4000);
+    const fail2 = await queue.markAttemptFailed("block:flaky", "http 429", 700, 4000);
     expect(fail2).toMatchObject({
       attempts: 2,
       notBefore: 4700,
@@ -146,7 +136,7 @@ describe("createActionQueue", () => {
       lastError: "http 429",
     });
 
-    const fail3 = await queue.markAttemptFailed("q-1", "http 429", 4700, 8000);
+    const fail3 = await queue.markAttemptFailed("block:flaky", "http 429", 4700, 8000);
     expect(fail3).toMatchObject({
       attempts: 3,
       notBefore: 12700,
@@ -217,17 +207,8 @@ describe("createActionQueue", () => {
     );
   });
 
-  test("AQ-08 generates ids with or without crypto.randomUUID and serializes concurrent mutations", async () => {
+  test("AQ-08 serializes concurrent mutations", async () => {
     const queue = createActionQueue();
-    const originalCrypto = globalThis.crypto;
-    Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true });
-    try {
-      const created = await queue.enqueue([{ kind: "block", handle: "noid", source: "auto" }]);
-      expect(created[0]?.id).toBeTruthy();
-    } finally {
-      Object.defineProperty(globalThis, "crypto", { value: originalCrypto, configurable: true });
-    }
-
     const getBefore = storageFake.getCalls.length;
     storageFake.useManualDispatch();
     try {
@@ -248,5 +229,45 @@ describe("createActionQueue", () => {
       }
       storageFake.reset();
     }
+  });
+
+  test("AQ-09 two tabs enqueueing one handle at once leave one pending item", async () => {
+    const tab1 = createActionQueue();
+    const tab2 = createActionQueue();
+
+    await Promise.all([
+      tab1.enqueue([{ kind: "block", handle: "spammer", source: "reply-bar" }]),
+      tab2.enqueue([{ kind: "block", handle: "Spammer", source: "auto" }]),
+    ]);
+
+    const keys = Object.keys(storageFake.data).filter((key) => key.startsWith(ACTION_QUEUE_PREFIX));
+    expect(keys).toEqual([actionQueueItemKey("block:spammer")]);
+  });
+
+  test("AQ-10 enqueue replaces a failed item with a fresh pending one", async () => {
+    let clock = 100;
+    const queue = createActionQueue({ now: () => clock });
+    await queue.enqueue([{ kind: "mute", handle: "flaky", source: "reply-bar" }]);
+    for (let attempt = 0; attempt < MAX_QUEUE_ATTEMPTS; attempt++) {
+      await queue.markAttemptFailed("mute:flaky", "http 500", clock, 0);
+    }
+    expect((await queue.list())[0]?.state).toBe("failed");
+
+    clock = 900;
+    const retried = await queue.enqueue([{ kind: "mute", handle: "Flaky", source: "auto" }]);
+
+    expect(retried).toHaveLength(1);
+    expect(await queue.list()).toEqual([
+      {
+        id: "mute:flaky",
+        kind: "mute",
+        handle: "Flaky",
+        source: "auto",
+        queuedAt: 900,
+        attempts: 0,
+        notBefore: 900,
+        state: "pending",
+      },
+    ]);
   });
 });
