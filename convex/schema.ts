@@ -18,6 +18,7 @@ export default defineSchema({
     status: v.union(v.literal("active"), v.literal("unblocked")),
   })
     .index("by_owner_xid", ["owner", "xUserId"])
+    .index("by_owner_handle_idUnknown", ["owner", "handle", "idUnknown"])
     .index("by_owner", ["owner"]),
 
   // MANY action events per account — the "blocked/muted several times" history.

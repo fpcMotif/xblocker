@@ -200,7 +200,7 @@ describe("BlockedStore one-record-per-account", () => {
     );
   });
 
-  test.failing("any mix of id and handle-only records keeps one record per person", async () => {
+  test("any mix of id and handle-only records keeps one record per person", async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(recordOpArb, { minLength: 1, maxLength: 8 }), async (ops) => {
         const { store } = await run(ops);
@@ -210,7 +210,7 @@ describe("BlockedStore one-record-per-account", () => {
     );
   });
 
-  test.failing("a handle-only block after a block with the id stays one record", async () => {
+  test("a handle-only block after a block with the id stays one record", async () => {
     const { store } = await run([
       { op: "record", person: 0, withId: true, kind: "block", at: 0, casing: "lower" },
       { op: "record", person: 0, withId: false, kind: "block", at: 0, casing: "lower" },
@@ -218,7 +218,7 @@ describe("BlockedStore one-record-per-account", () => {
     expect((await store.list()).length).toBe(1);
   });
 
-  test.failing("a pull keeps one record per person, seeded property", async () => {
+  test("a pull keeps one record per person, seeded property", async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(recordOpArb, { maxLength: 4 }), mergeOpArb, async (ops, pull) => {
         const { store } = await run([...ops.map((op) => ({ ...op, withId: true })), pull]);
@@ -232,7 +232,7 @@ describe("BlockedStore one-record-per-account", () => {
     );
   });
 
-  test.failing("a mute recorded by handle after a block with the id stays one record", async () => {
+  test("a mute recorded by handle after a block with the id stays one record", async () => {
     const { store } = await run([
       { op: "record", person: 0, withId: true, kind: "block", at: 0, casing: "lower" },
       { op: "record", person: 0, withId: false, kind: "mute", at: 0, casing: "lower" },
@@ -240,7 +240,7 @@ describe("BlockedStore one-record-per-account", () => {
     expect((await store.list()).length).toBe(1);
   });
 
-  test.failing("a pulled handle-keyed row for a person stored by id stays one record", async () => {
+  test("a pulled handle-keyed row for a person stored by id stays one record", async () => {
     const { store } = await run([
       { op: "record", person: 0, withId: true, kind: "block", at: 0, casing: "lower" },
       {

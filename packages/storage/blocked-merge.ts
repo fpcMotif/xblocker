@@ -127,7 +127,7 @@ export type AccountRollupInput = {
  * carrying a known id passes `idUnknown: false`, which always clears it); `xUserId`
  * prefers the input's, falling back to the existing one, so a later-learned id is
  * adopted without ever regressing to unknown; the side with the newer `at` wins the
- * display handle; `status` always reflects this action's own kind.
+ * display handle and the `status`, so a late-arriving older action changes neither.
  */
 export function applyAccountRollup(
   existing: AccountRollup | undefined,

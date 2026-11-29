@@ -313,6 +313,15 @@ export function createBlockedStore(): BlockedStore {
               }
             }
           }
+        } else if (!input.xUserId) {
+          const wanted = normalizeHandleForLookup(input.handle);
+          const known = Object.entries(await readAccountsMap()).find(
+            ([, account]) =>
+              !account.idUnknown && normalizeHandleForLookup(account.handle) === wanted,
+          );
+          if (known) {
+            [existingKey, existing] = known;
+          }
         }
 
         const merged = mergeBlockedAccount(existing, input, Date.now(), genId);
@@ -408,15 +417,15 @@ export function createBlockedStore(): BlockedStore {
         const map = await readAccountsMap();
         const keyByXUserId = new Map<string, string>();
         const keyByUnknownHandle = new Map<string, string>();
+        const keyByKnownHandle = new Map<string, string>();
         for (const [candidate, account] of Object.entries(map)) {
           if (account.xUserId && !keyByXUserId.has(account.xUserId)) {
             keyByXUserId.set(account.xUserId, candidate);
           }
-          if (account.idUnknown) {
-            const handleKey = normalizeHandleForLookup(account.handle);
-            if (!keyByUnknownHandle.has(handleKey)) {
-              keyByUnknownHandle.set(handleKey, candidate);
-            }
+          const handleKey = normalizeHandleForLookup(account.handle);
+          const byHandle = account.idUnknown ? keyByUnknownHandle : keyByKnownHandle;
+          if (!byHandle.has(handleKey)) {
+            byHandle.set(handleKey, candidate);
           }
         }
         const dirty = new Map<string, BlockedAccount>();
@@ -427,8 +436,10 @@ export function createBlockedStore(): BlockedStore {
           // Correlate a still-handle-keyed local record (id unknown) with a remote row that
           // now carries the id, by screen name — so an id learned on another device folds in
           // here instead of creating a duplicate account.
-          if (!localKey && !row.idUnknown) {
-            localKey = keyByUnknownHandle.get(normalizeHandleForLookup(row.handle));
+          if (!localKey) {
+            localKey = (row.idUnknown ? keyByKnownHandle : keyByUnknownHandle).get(
+              normalizeHandleForLookup(row.handle),
+            );
           }
 
           if (!localKey) {
@@ -451,11 +462,10 @@ export function createBlockedStore(): BlockedStore {
             if (created.xUserId && !keyByXUserId.has(created.xUserId)) {
               keyByXUserId.set(created.xUserId, key);
             }
-            if (created.idUnknown) {
-              const handleKey = normalizeHandleForLookup(created.handle);
-              if (!keyByUnknownHandle.has(handleKey)) {
-                keyByUnknownHandle.set(handleKey, key);
-              }
+            const handleKey = normalizeHandleForLookup(created.handle);
+            const byHandle = created.idUnknown ? keyByUnknownHandle : keyByKnownHandle;
+            if (!byHandle.has(handleKey)) {
+              byHandle.set(handleKey, key);
             }
             continue;
           }
@@ -474,6 +484,9 @@ export function createBlockedStore(): BlockedStore {
             const handleKey = normalizeHandleForLookup(local.handle);
             if (keyByUnknownHandle.get(handleKey) === localKey) {
               keyByUnknownHandle.delete(handleKey);
+            }
+            if (!keyByKnownHandle.has(handleKey)) {
+              keyByKnownHandle.set(handleKey, localKey);
             }
           }
         }

@@ -83,6 +83,17 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
 
   let account = await byXid(args.xUserId);
 
+  // A handle-only action for a person the cloud already stores by id folds into that
+  // row while its current handle still matches, so one person is never two rows (#68).
+  if (!account && args.idUnknown) {
+    account = await ctx.db
+      .query("blockedAccounts")
+      .withIndex("by_owner_handle_idUnknown", (q) =>
+        q.eq("owner", owner).eq("handle", args.handle).eq("idUnknown", false),
+      )
+      .first();
+  }
+
   // Migration: this action carries a numeric id for an account previously keyed by
   // "@handle". Re-key that legacy row (or fold it into the existing numeric row) so the
   // two never coexist on a pull-only client.
@@ -143,7 +154,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
 
   await ctx.db.insert("blockActions", {
     owner,
-    xUserId: args.xUserId,
+    xUserId: account?.xUserId ?? args.xUserId,
     kind: args.kind,
     at: args.at,
     source: args.source,
