@@ -74,7 +74,7 @@ perf = "warn"
 
 [[lint.overrides]]
 files = ["test/**", "packages/*/tests/**"]
-rules = { "@typescript-eslint/require-await" = "off", "@typescript-eslint/no-unsafe-assignment" = "off", "@typescript-eslint/no-unsafe-argument" = "off", "@typescript-eslint/unbound-method" = "off" }
+rules = { "@typescript-eslint/require-await" = "off", "@typescript-eslint/no-unsafe-assignment" = "off", "@typescript-eslint/no-unsafe-argument" = "off", "@typescript-eslint/unbound-method" = "off", "oxc/no-map-spread" = "off" }
 
 [[lint.overrides]]
 files = ["wxt.config.ts"]
