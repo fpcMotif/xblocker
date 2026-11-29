@@ -122,7 +122,7 @@ describe("applyAccountRollup, the +1 operator", () => {
     );
   });
 
-  test.failing("status follows the latest action by time, whatever order actions arrive in", () => {
+  test("status follows the latest action by time, whatever order actions arrive in", () => {
     const inputs: AccountRollupInput[] = [
       { handle: "foo", idUnknown: true, kind: "unblock", at: 1 },
       { handle: "foo", idUnknown: true, kind: "block", at: 0 },
@@ -130,7 +130,7 @@ describe("applyAccountRollup, the +1 operator", () => {
     expect(foldActions(inputs)?.status).toBe("unblocked");
   });
 
-  test.failing("status follows the latest action by time, seeded property", () => {
+  test("status follows the latest action by time, seeded property", () => {
     fc.assert(
       fc.property(
         fc

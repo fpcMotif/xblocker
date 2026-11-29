@@ -428,7 +428,7 @@ describe("applyAccountRollup / sumAccountRollups (shared ledger algebra)", () =>
     expect(learned.xUserId).toBe("1");
   });
 
-  test("BS-43 applyAccountRollup: the newer action's `at` wins the handle, but status always reflects this action's own kind", () => {
+  test("BS-43 applyAccountRollup: an older action arriving late changes neither the handle nor the status", () => {
     const base = applyAccountRollup(undefined, {
       handle: "newname",
       idUnknown: false,
@@ -445,8 +445,8 @@ describe("applyAccountRollup / sumAccountRollups (shared ledger algebra)", () =>
       at: 1000,
     });
     expect(older.handle).toBe("newname");
-    // ...but status is NOT "newer wins": it always reflects the just-applied action.
-    expect(older.status).toBe("active");
+    // ...nor the newer unblock: status follows the latest action by time (issue #67).
+    expect(older.status).toBe("unblocked");
   });
 
   test("BS-44 applyAccountRollup does not mutate its `existing` argument", () => {

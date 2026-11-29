@@ -158,7 +158,7 @@ export function applyAccountRollup(
     lastActionAt: Math.max(existing.lastActionAt, input.at),
     blockCount: existing.blockCount + (input.kind === "block" ? 1 : 0),
     muteCount: existing.muteCount + (input.kind === "mute" ? 1 : 0),
-    status: input.kind === "unblock" ? "unblocked" : "active",
+    status: isNewer ? (input.kind === "unblock" ? "unblocked" : "active") : existing.status,
   };
 }
 
