@@ -511,6 +511,43 @@ describe("wipeCloud", () => {
     expect(cloud.size).toBe(0);
     expect(storageFake.data["cloudBackup"]).toBe(false);
   });
+
+  test("CS-20 wipeCloud clears pullCursor from SYNC_META_KEY so the next sync performs a full pull", async () => {
+    storageFake.data["cloudBackup"] = true;
+    storageFake.data[SYNC_META_KEY] = { lastSyncAt: 1000, pullCursor: 900 };
+    storageFake.data["whitelistSyncMeta"] = { lastSyncAt: 1000, pullCursor: 500 };
+    const pullDeltaSince: Array<number | undefined> = [];
+    const adapter: CloudAdapter = {
+      isConfigured: () => true,
+      async push() {
+        return [];
+      },
+      async pull() {
+        return [];
+      },
+      async pullDelta(since) {
+        pullDeltaSince.push(since);
+        return { items: [], cursor: 2000 };
+      },
+      async clear() {},
+    };
+    const session = createCloudSyncSession({
+      loadAdapter: async () => adapter,
+      clearCloud: async () => {},
+      now: () => 2000,
+    });
+
+    await session.wipeCloud();
+
+    expect(storageFake.data[SYNC_META_KEY]).toEqual({});
+    expect(storageFake.data["whitelistSyncMeta"]).toEqual({ lastSyncAt: 1000, pullCursor: 500 });
+
+    const manual = await session.runManual();
+    expect(manual?.outcome).toEqual({ status: "synced", pushed: 0, pulled: 0, at: 2000 });
+    expect(pullDeltaSince).toEqual([undefined, 500]);
+    expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 2000, pullCursor: 2000 });
+    expect(storageFake.data["whitelistSyncMeta"]).toEqual({ lastSyncAt: 2000, pullCursor: 2000 });
+  });
 });
 
 describe("production defaults", () => {

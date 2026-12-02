@@ -2,7 +2,10 @@ import { paginationOptsValidator } from "convex/server";
 import { v, type Infer } from "convex/values";
 
 import { applyWhitelistUpsert } from "../packages/storage/whitelist-merge";
-import { decodeCompactWhitelistPush } from "../packages/sync/whitelist-wire";
+import {
+  decodeCompactWhitelistPush,
+  encodeCompactWhitelistPull,
+} from "../packages/sync/whitelist-wire";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 
 // Shape of each row returned by listWhitelist — mirrors RemoteWhitelistEntry in
@@ -43,10 +46,11 @@ async function applyWhitelistEntries(
 
     const folded = applyWhitelistUpsert(existing ?? undefined, entry);
     if (!folded) continue; // replayed or stale upsert: the row already won
+    const syncedAt = Date.now();
     if (existing) {
-      await ctx.db.patch(existing._id, folded);
+      await ctx.db.patch(existing._id, { ...folded, syncedAt });
     } else {
-      await ctx.db.insert("whitelistEntries", { owner: OWNER, ...folded });
+      await ctx.db.insert("whitelistEntries", { owner: OWNER, ...folded, syncedAt });
     }
   }
 }
@@ -124,6 +128,41 @@ export const listWhitelistPage = query({
       })),
       isDone: result.isDone,
       continueCursor: result.continueCursor,
+    };
+  },
+});
+
+export const listWhitelistDelta = query({
+  args: { since: v.optional(v.number()) },
+  returns: v.object({
+    c: v.number(),
+    b: v.number(),
+    r: v.array(v.array(v.union(v.string(), v.number()))),
+  }),
+  handler: async (ctx, args) => {
+    const serverNow = Date.now();
+    const since = args.since;
+    const entries =
+      since === undefined
+        ? await ctx.db
+            .query("whitelistEntries")
+            .withIndex("by_owner", (q) => q.eq("owner", OWNER))
+            .collect()
+        : await ctx.db
+            .query("whitelistEntries")
+            .withIndex("by_owner_synced", (q) => q.eq("owner", OWNER).gte("syncedAt", since))
+            .collect();
+
+    const rows = entries.map((entry) => ({
+      handle: entry.handle,
+      status: entry.status,
+      updatedAt: entry.updatedAt,
+    }));
+    const compact = encodeCompactWhitelistPull(rows, serverNow);
+    return {
+      c: compact.c,
+      b: compact.b,
+      r: compact.r.map((row) => [...row]),
     };
   },
 });
