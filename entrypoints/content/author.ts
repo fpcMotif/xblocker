@@ -3,10 +3,10 @@
 // same reply <article> markup: extraction resolves who a reply is from, the boundary
 // decides which articles are genuine replies at all.
 import { normalizeUsername } from "../../packages/storage/settings";
-// The reply-<article> selector is shared X vocabulary (x-dom.ts); the tweetText / quote /
+// Post-article recognition is shared X vocabulary (x-dom.ts); the byline / body / quote /
 // socialContext selectors below stay module-private — they are author-extraction region
 // policy, not vocabulary other surfaces match against.
-import { TWEET_ARTICLE_SELECTOR } from "./x-dom";
+import { isPostArticle, isXdsPostArticle, queryPostArticles } from "./x-dom";
 
 // One reply <article> holds several handle-shaped links, so the old "first
 // /handle link wins" scan mis-attributes the author: a "<x> reposted"
@@ -14,38 +14,95 @@ import { TWEET_ARTICLE_SELECTOR } from "./x-dom";
 // quoted tweet's own author link can all sit before or beside the real author.
 // Acting on the wrong handle silently blocks the wrong person (the bulk reply
 // rail and the per-reply Cursor Console both act with no confirmation), so the
-// author is resolved from the outer User-Name byline and, only when that is
-// absent, from the article's links with the body text and any quoted tweet
-// excluded.
+// author is resolved from the outer byline and, only when that is absent, from
+// the article's links with the body text and any quoted tweet excluded.
 //
-// Selectors confirmed against a live (zh-Hant) x.com DOM: the author byline is
+// X serves two clients during its partial rollout, and each has its own markup:
+//
+// Legacy (confirmed against a live zh-Hant x.com DOM): the author byline is
 // `[data-testid="User-Name"]` (its anchors point at `/handle` and
-// `/handle/status/...`), the body is `[data-testid="tweetText"]`, and a quoted
-// tweet is a clickable `div[role="link"][tabindex]`. The outer byline always
-// precedes a quoted tweet's nested byline in document order, so the first one
-// names the author.
-const TWEET_TEXT_SELECTOR = '[data-testid="tweetText"]';
-const QUOTE_CONTAINER_SELECTOR = 'div[role="link"][tabindex]';
-const SOCIAL_CONTEXT_SELECTOR = '[data-testid="socialContext"]';
-const NESTED_REGION_SELECTOR = `${TWEET_TEXT_SELECTOR}, ${QUOTE_CONTAINER_SELECTOR}`;
+// `/handle/status/...`), the body is `[data-testid="tweetText"]`, a quoted tweet
+// is a clickable `div[role="link"][tabindex]`, and author links carry role="link".
+//
+// XDS (confirmed against a live en x.com DOM, 2026-12): no testids. The byline is
+// the hover-card anchor `[data-anchor-to-hovered-child]` (avatar, name and @handle
+// links to `/handle`), the body is the `div[dir="auto"][lang]`, a quoted post is a
+// nested <article> inside `[data-slot="embedded-tweet-frame"]`, and links carry no
+// role. In both, the outer byline precedes a quoted post's nested byline in
+// document order, so the first one names the author.
+type PostMarkup = {
+  byline: string;
+  body: string;
+  quote: string;
+  /** Regions whose links never name the outer author: `body` plus `quote`. */
+  nested: string;
+  /** `nested` plus the repost social context, excluded only by the no-byline scan. */
+  fallbackExcluded: string;
+  /** Link candidates for the no-byline scan. */
+  fallbackLinks: string;
+};
+
+const LEGACY_BODY = '[data-testid="tweetText"]';
+const LEGACY_QUOTE = 'div[role="link"][tabindex]';
+const LEGACY_NESTED = `${LEGACY_BODY}, ${LEGACY_QUOTE}`;
 // The byline always wins when present, so the social-context handle is only a
 // hazard in the no-byline fallback scan: exclude it there on top of the nested
 // regions so a "<x> reposted" link cannot be mistaken for the author.
-const FALLBACK_EXCLUDED_REGION_SELECTOR = `${NESTED_REGION_SELECTOR}, ${SOCIAL_CONTEXT_SELECTOR}`;
+const LEGACY_MARKUP: PostMarkup = {
+  byline: '[data-testid="User-Name"]',
+  body: LEGACY_BODY,
+  quote: LEGACY_QUOTE,
+  nested: LEGACY_NESTED,
+  fallbackExcluded: `${LEGACY_NESTED}, [data-testid="socialContext"]`,
+  fallbackLinks: 'a[href^="/"][role="link"]',
+};
 
-// True when `element` belongs to the body text or a nested quoted tweet of
-// `article`. The `article.contains` guard stops a role="link" wrapper *around*
-// the whole article (some embed surfaces) from excluding a genuine author link.
-function isInsideNestedRegion(element: Element, article: Element): boolean {
-  const region = element.closest(NESTED_REGION_SELECTOR);
-  return region !== null && article.contains(region);
+const XDS_BODY = 'div[dir="auto"][lang]';
+const XDS_QUOTE = '[data-slot="embedded-tweet-frame"], article';
+const XDS_NESTED = `${XDS_BODY}, ${XDS_QUOTE}`;
+// The engagement bar's reply link (/compose/post?in_reply_to=...) is handle-shaped, so
+// the no-byline scan must skip it.
+const XDS_MARKUP: PostMarkup = {
+  byline: "[data-anchor-to-hovered-child]",
+  body: XDS_BODY,
+  quote: XDS_QUOTE,
+  nested: XDS_NESTED,
+  fallbackExcluded: `${XDS_NESTED}, [data-engagement-action]`,
+  fallbackLinks: 'a[href^="/"]',
+};
+
+function markupOf(article: Element): PostMarkup {
+  return isXdsPostArticle(article) ? XDS_MARKUP : LEGACY_MARKUP;
 }
 
-// Fallback-only variant: also treats the repost social-context region as nested
-// so its reposter handle is skipped when no byline names the author.
-function isInsideFallbackExcludedRegion(element: Element, article: Element): boolean {
-  const region = element.closest(FALLBACK_EXCLUDED_REGION_SELECTOR);
-  return region !== null && article.contains(region);
+// True when `element` belongs to a region of `article` matched by `selector`. The
+// `article.contains` guard stops a role="link" wrapper *around* the whole article
+// (some embed surfaces, and every XDS reply) from excluding a genuine author link,
+// and `region !== article` keeps the XDS nested-<article> selector from matching
+// the post itself.
+function isInsideRegion(element: Element, article: Element, selector: string): boolean {
+  const region = element.closest(selector);
+  return region !== null && region !== article && article.contains(region);
+}
+
+/** The outer author's byline, never a quoted post's nested byline. */
+function outerByline(article: Element, markup: PostMarkup): Element | null {
+  for (const byline of article.querySelectorAll(markup.byline)) {
+    if (!isInsideRegion(byline, article, markup.nested)) {
+      return byline;
+    }
+  }
+  return null;
+}
+
+/** The post's own body text region, never a quoted post's body. */
+function outerBody(article: Element, markup: PostMarkup): Element | null {
+  for (const body of article.querySelectorAll(markup.body)) {
+    if (!isInsideRegion(body, article, markup.quote)) {
+      return body;
+    }
+  }
+  return null;
 }
 
 function firstAuthorHandle(links: Iterable<Element>): string | null {
@@ -70,12 +127,13 @@ function isStatusPermalink(link: Element): boolean {
 }
 
 // Best-effort display-name extraction for the Bot Sentry classifier (auto-block.ts). Unlike
-// the byline/tweetText/quote/socialContext selectors above (verified against a live zh-Hant
-// x.com DOM), this has NOT been live-verified: X nests the display name in styling spans
-// with no dedicated testid, so it is inferred rather than matched on a stable attribute. The
-// heuristic: within the byline, the display-name anchor's text is the one that does NOT
-// start with "@" (that's the handle anchor) and isn't empty (an avatar-only link). A miss
-// degrades safely to "" -- the classifier just runs with less signal, never a wrong one.
+// the byline/body/quote/socialContext selectors above (verified against live x.com DOMs),
+// this has NOT been live-verified on the legacy client: X nests the display name in styling
+// spans with no dedicated testid, so it is inferred rather than matched on a stable
+// attribute. The heuristic: within the byline, the display-name anchor's text is the one
+// that does NOT start with "@" (that's the handle anchor) and isn't empty (an avatar-only
+// link). A miss degrades safely to "" -- the classifier just runs with less signal, never
+// a wrong one.
 function displayNameFromByline(byline: Element): string {
   for (const link of byline.querySelectorAll('a[href^="/"]')) {
     const text = (link.textContent ?? "").trim();
@@ -89,22 +147,19 @@ function displayNameFromByline(byline: Element): string {
 /** The author's visible display name, or "" when it cannot be confidently isolated (see
  *  displayNameFromByline's caveat). Never a quoted tweet's nested byline. */
 export function extractDisplayNameFromTweet(tweetArticle: Element): string {
-  const byline = tweetArticle.querySelector('[data-testid="User-Name"]');
-  if (!byline || isInsideNestedRegion(byline, tweetArticle)) {
-    return "";
-  }
-  return displayNameFromByline(byline);
+  const byline = outerByline(tweetArticle, markupOf(tweetArticle));
+  return byline ? displayNameFromByline(byline) : "";
 }
 
-/** The reply's own body text (verified `tweetText` selector), or "" when absent. */
+/** The reply's own body text, or "" when absent. */
 export function extractReplyBodyFromTweet(tweetArticle: Element): string {
-  return (tweetArticle.querySelector(TWEET_TEXT_SELECTOR)?.textContent ?? "").trim();
+  return (outerBody(tweetArticle, markupOf(tweetArticle))?.textContent ?? "").trim();
 }
 
 export function extractUsernameFromTweet(tweetArticle: Element): string | null {
-  // The author's byline — but never a quoted tweet's nested byline.
-  const byline = tweetArticle.querySelector('[data-testid="User-Name"]');
-  if (byline && !isInsideNestedRegion(byline, tweetArticle)) {
+  const markup = markupOf(tweetArticle);
+  const byline = outerByline(tweetArticle, markup);
+  if (byline) {
     const author = firstAuthorHandle(byline.querySelectorAll('a[href^="/"]'));
     if (author) {
       return author;
@@ -116,11 +171,35 @@ export function extractUsernameFromTweet(tweetArticle: Element): string | null {
   // A "Replying to @x" link is a plain <div> we cannot region-exclude, so prefer
   // the author's own status permalink and only fall back to the first bare handle
   // (a profile or media link) when no permalink is present.
-  const candidates = Array.from(tweetArticle.querySelectorAll('a[href^="/"][role="link"]')).filter(
-    (link) => !isInsideFallbackExcludedRegion(link, tweetArticle),
+  const candidates = Array.from(tweetArticle.querySelectorAll(markup.fallbackLinks)).filter(
+    (link) => !isInsideRegion(link, tweetArticle, markup.fallbackExcluded),
   );
 
   return firstAuthorHandle(candidates.filter(isStatusPermalink)) ?? firstAuthorHandle(candidates);
+}
+
+const STATUS_PATH_PATTERN = /^\/([A-Za-z0-9_]+)\/status\/(\d+)(?:\/|$)/;
+
+/** The XDS post whose own permalink is the page's status URL (the focal post). The XDS
+ *  timeline is virtualized, so the focal post leaves the DOM once the user scrolls far
+ *  enough down the replies: "the first article" is not a safe stand-in for it there. */
+function findXdsFocalArticle(articles: readonly Element[], url: string): Element | null {
+  const statusId = new URL(url).pathname.match(STATUS_PATH_PATTERN)?.[2];
+  if (!statusId) {
+    return null;
+  }
+  const permalink = new RegExp(String.raw`^/[A-Za-z0-9_]+/status/${statusId}$`);
+  return (
+    articles.find(
+      (article) =>
+        isXdsPostArticle(article) &&
+        Array.from(article.querySelectorAll('a[href*="/status/"]')).some(
+          (link) =>
+            permalink.test(link.getAttribute("href") ?? "") &&
+            !isInsideRegion(link, article, XDS_MARKUP.nested),
+        ),
+    ) ?? null
+  );
 }
 
 /** Resolve the conversation owner once for bulk/automatic protection checks. The main
@@ -129,8 +208,11 @@ export function extractThreadAuthor(
   doc: Document = document,
   url: string = window.location.href,
 ): string | null {
-  const mainTweet = doc.querySelector(TWEET_ARTICLE_SELECTOR);
-  const byline = mainTweet?.querySelector('[data-testid="User-Name"]');
+  const articles = queryPostArticles(doc);
+  const first = articles[0];
+  const mainTweet =
+    first && isXdsPostArticle(first) ? findXdsFocalArticle(articles, url) : (first ?? null);
+  const byline = mainTweet ? outerByline(mainTweet, markupOf(mainTweet)) : null;
   if (byline) {
     const author = firstAuthorHandle(byline.querySelectorAll('a[href^="/"]'));
     if (author) {
@@ -138,7 +220,7 @@ export function extractThreadAuthor(
     }
   }
 
-  const match = new URL(url).pathname.match(/^\/([A-Za-z0-9_]+)\/status\/\d+(?:\/|$)/);
+  const match = new URL(url).pathname.match(STATUS_PATH_PATTERN);
   return normalizeUsername(match?.[1]);
 }
 
@@ -147,11 +229,10 @@ const RESEARCH_OR_CODE_LINK_PATTERN =
 
 /** Whether the reply body exposes an arXiv or GitHub destination in text or link metadata. */
 export function hasResearchOrCodeLinks(article: Element): boolean {
-  const body = article.querySelector(TWEET_TEXT_SELECTOR);
+  const body = outerBody(article, markupOf(article));
   if (!body) {
     return false;
   }
-
   if (RESEARCH_OR_CODE_LINK_PATTERN.test(body.textContent ?? "")) {
     return true;
   }
@@ -201,8 +282,28 @@ function isBeforeDiscoverMore(node: Element, boundary: Element | null): boolean 
  *  injection) compute the set once instead of re-scanning per article. */
 export function getConversationReplies(): Element[] {
   const boundary = findDiscoverMoreBoundary();
-  const articles = Array.from(document.querySelectorAll(TWEET_ARTICLE_SELECTOR));
-  return articles.slice(1).filter((article) => isBeforeDiscoverMore(article, boundary));
+  return replyCandidates(queryPostArticles()).filter((article) =>
+    isBeforeDiscoverMore(article, boundary),
+  );
+}
+
+// Legacy: every post after the first. XDS: the posts after the focal post, inside the
+// focal post's conversation <section> (the thread context above it is not a reply).
+// When the virtualized XDS list has dropped the focal post from the DOM, the user has
+// scrolled into the replies, so every remaining post is one.
+function replyCandidates(articles: Element[]): Element[] {
+  const first = articles[0];
+  if (!first || !isXdsPostArticle(first)) {
+    return articles.slice(1);
+  }
+  const focal = findXdsFocalArticle(articles, window.location.href);
+  if (!focal) {
+    return articles;
+  }
+  const section = focal.closest("section");
+  return articles
+    .slice(articles.indexOf(focal) + 1)
+    .filter((article) => !section || section.contains(article));
 }
 
 // The rail badge counts the same genuine replies the batch acts on, so it must
@@ -212,12 +313,8 @@ export function countConversationReplies(): number {
 }
 
 export function isReplyArticle(article: Element): boolean {
-  if (!article.matches(TWEET_ARTICLE_SELECTOR)) {
+  if (!isPostArticle(article)) {
     return false;
   }
-  const articles = document.querySelectorAll(TWEET_ARTICLE_SELECTOR);
-  if (articles.length === 0 || articles[0] === article) {
-    return false;
-  }
-  return isBeforeDiscoverMore(article, findDiscoverMoreBoundary());
+  return getConversationReplies().includes(article);
 }
