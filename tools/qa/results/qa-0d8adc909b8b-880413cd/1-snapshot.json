@@ -1,0 +1,80 @@
+{
+  "lifecycle": {
+    "effectiveLaunch": {
+      "browserLaunched": true,
+      "engine": "chrome",
+      "launchHash": 2962258177951516700
+    },
+    "launched": false,
+    "relaunchedBrowser": false,
+    "restartedBackground": false,
+    "restoreStatus": "not_configured",
+    "reused": true,
+    "saveStatus": "not_attempted"
+  },
+  "origin": "chrome-extension://fpdfmflmghknmafmhcgagfjaodbpicpl/options.html",
+  "refs": {
+    "e10": {
+      "name": "Max replies per run (slider)",
+      "role": "slider"
+    },
+    "e11": {
+      "name": "Max replies per run",
+      "role": "spinbutton"
+    },
+    "e12": {
+      "name": "General",
+      "role": "link"
+    },
+    "e13": {
+      "name": "Whitelist",
+      "role": "link"
+    },
+    "e14": {
+      "name": "Blocked log",
+      "role": "link"
+    },
+    "e15": {
+      "name": "Cloud backup",
+      "role": "link"
+    },
+    "e16": {
+      "name": "About",
+      "role": "link"
+    },
+    "e17": {
+      "name": "Protect whitelist Whitelisted handles are skipped during bulk actions.",
+      "role": "checkbox"
+    },
+    "e18": {
+      "name": "Protect thread author Thread author replies are skipped during bulk actions.",
+      "role": "checkbox"
+    },
+    "e19": {
+      "name": "Protect arXiv and GitHub posters Replies containing links to arxiv.org or github.com are skipped during bulk actions.",
+      "role": "checkbox"
+    },
+    "e20": {
+      "name": "Confirm destructive actions Ask before removing whitelist entries.",
+      "role": "checkbox"
+    },
+    "e21": {
+      "name": "Keyboard mode Reserved for upcoming j/k navigation in the reply rail.",
+      "role": "checkbox"
+    },
+    "e22": {
+      "name": "Auto-block spam replies (Bot Sentry) Off by default. Scans replies for known spam/bot patterns (escort & follow-bait lexicons) and blocks a match automatically — a hard-to-reverse, site-wide action, so review the log after enabling.",
+      "role": "checkbox"
+    },
+    "e8": {
+      "name": "Settings sections",
+      "role": "navigation"
+    },
+    "e9": {
+      "name": "General",
+      "role": "heading"
+    }
+  },
+  "removedRefs": [],
+  "snapshot": "- navigation \"Settings sections\" [ref=e8]\n  - link \"General\" [ref=e12]\n  - link \"Whitelist\" [ref=e13]\n  - link \"Blocked log\" [ref=e14]\n  - link \"Cloud backup\" [ref=e15]\n  - link \"About\" [ref=e16]\n- heading \"General\" [level=1, ref=e9]\n- checkbox \"Protect whitelist Whitelisted handles are skipped during bulk actions.\" [checked=true, ref=e17]\n- checkbox \"Protect thread author Thread author replies are skipped during bulk actions.\" [checked=true, ref=e18]\n- checkbox \"Protect arXiv and GitHub posters Replies containing links to arxiv.org or github.com are skipped during bulk actions.\" [checked=true, ref=e19]\n- checkbox \"Confirm destructive actions Ask before removing whitelist entries.\" [checked=true, ref=e20]\n- checkbox \"Keyboard mode Reserved for upcoming j/k navigation in the reply rail.\" [checked=false, ref=e21]\n- checkbox \"Auto-block spam replies (Bot Sentry) Off by default. Scans replies for known spam/bot patterns (escort & follow-bait lexicons) and blocks a match automatically — a hard-to-reverse, site-wide action, so review the log after enabling.\" [checked=false, ref=e22]\n- slider \"Max replies per run (slider)\" [ref=e10]: 50\n- spinbutton \"Max replies per run\" [ref=e11]: 50"
+}
