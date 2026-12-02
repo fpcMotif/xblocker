@@ -16,22 +16,26 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import {
+  decodeCompactBlockedPull,
   encodeCompactBlockedPush,
   outboxItemToRecordArgs,
   outboxToRecordBatches,
+  type CompactBlockedPullPayload,
   type CompactBlockedPushPayload,
   type RecordActionArgs,
 } from "../cloud-wire";
 import {
+  decodeCompactWhitelistPull,
   encodeCompactWhitelistPush,
   whitelistOutboxToBatches,
+  type CompactWhitelistPullPayload,
   type CompactWhitelistPushPayload,
   type WhitelistUpsertArgs,
 } from "../whitelist-wire";
 import type { OutboxItem, RemoteAccount } from "../../storage/blocked-store";
 import type { RemoteWhitelistEntry, WhitelistOutboxItem } from "../../storage/whitelist-store";
 import { isCloudConfigured, readConvexUrl } from "./cloud-config";
-import type { CloudAdapter } from "../sync-engine";
+import type { CloudAdapter, PullDeltaResult } from "../sync-engine";
 
 // The build-time configuration (URL read + configured check) lives in cloud-config,
 // which imports no Convex code — re-exported here so this module's consumers can keep
@@ -58,6 +62,11 @@ const recordActionsCompactRef = makeFunctionReference<
 const listBlockedRef = makeFunctionReference<"query", Record<string, never>, RemoteAccount[]>(
   "blocked:listBlocked",
 );
+const listBlockedDeltaRef = makeFunctionReference<
+  "query",
+  { since?: number },
+  CompactBlockedPullPayload
+>("blocked:listBlockedDelta");
 const clearOwnerRef = makeFunctionReference<"mutation", Record<string, never>, null>(
   "blocked:clearOwner",
 );
@@ -76,6 +85,11 @@ const listWhitelistRef = makeFunctionReference<
   Record<string, never>,
   RemoteWhitelistEntry[]
 >("whitelist:listWhitelist");
+const listWhitelistDeltaRef = makeFunctionReference<
+  "query",
+  { since?: number },
+  CompactWhitelistPullPayload
+>("whitelist:listWhitelistDelta");
 
 let httpClient: { url: string; client: ConvexHttpClient } | undefined;
 function client(): ConvexHttpClient {
@@ -143,9 +157,28 @@ export async function pushOutbox(items: OutboxItem[]): Promise<string[]> {
   return synced;
 }
 
+let blockedDeltaUnsupported = false;
+let whitelistDeltaUnsupported = false;
+
 /** Pull all blocked accounts from Convex. */
 export async function pullBlocked(): Promise<RemoteAccount[]> {
   return client().query(listBlockedRef, {});
+}
+
+export async function pullBlockedDelta(since?: number): Promise<PullDeltaResult<RemoteAccount>> {
+  if (!blockedDeltaUnsupported) {
+    try {
+      const payload = await client().query(
+        listBlockedDeltaRef,
+        since === undefined ? {} : { since },
+      );
+      return decodeCompactBlockedPull(payload);
+    } catch (error) {
+      if (!isMissingFunctionError(error)) throw error;
+      blockedDeltaUnsupported = true;
+    }
+  }
+  return { items: await pullBlocked(), cursor: undefined };
 }
 
 /** Delete every cloud row ("delete my cloud data"). Throws when the deployment URL is
@@ -168,6 +201,7 @@ export const convexAdapter = {
   isConfigured: isCloudConfigured,
   push: pushOutbox,
   pull: pullBlocked,
+  pullDelta: pullBlockedDelta,
   clear: clearCloud,
 } satisfies CloudAdapter;
 
@@ -204,10 +238,29 @@ export async function pullWhitelist(): Promise<RemoteWhitelistEntry[]> {
   return client().query(listWhitelistRef, {});
 }
 
+export async function pullWhitelistDelta(
+  since?: number,
+): Promise<PullDeltaResult<RemoteWhitelistEntry>> {
+  if (!whitelistDeltaUnsupported) {
+    try {
+      const payload = await client().query(
+        listWhitelistDeltaRef,
+        since === undefined ? {} : { since },
+      );
+      return decodeCompactWhitelistPull(payload);
+    } catch (error) {
+      if (!isMissingFunctionError(error)) throw error;
+      whitelistDeltaUnsupported = true;
+    }
+  }
+  return { items: await pullWhitelist(), cursor: undefined };
+}
+
 /** The whitelist collection's adapter. No `clear`: "Wipe cloud data" stays
  *  blocklist-only by spec, so the whitelist transport has nothing to wipe. */
 export const whitelistConvexAdapter = {
   isConfigured: isCloudConfigured,
   push: pushWhitelistOutbox,
   pull: pullWhitelist,
+  pullDelta: pullWhitelistDelta,
 } satisfies CloudAdapter<WhitelistOutboxItem, RemoteWhitelistEntry>;

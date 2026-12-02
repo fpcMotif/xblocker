@@ -1,7 +1,7 @@
 import { v, type Infer } from "convex/values";
 
 import { applyAccountRollup, sumAccountRollups } from "../packages/storage/blocked-merge";
-import { decodeCompactBlockedPush } from "../packages/sync/cloud-wire";
+import { decodeCompactBlockedPush, encodeCompactBlockedPull } from "../packages/sync/cloud-wire";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 
 const kindValidator = v.union(v.literal("block"), v.literal("mute"), v.literal("unblock"));
@@ -80,6 +80,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
       // .first() (not .unique()) so a stray duplicate self-heals instead of wedging sync.
       .first();
 
+  const syncedAt = Date.now();
   let account = await byXid(args.xUserId);
 
   // Migration: this action carries a numeric id for an account previously keyed by
@@ -89,7 +90,11 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
     const aliasRow = await byXid(args.aliasKey);
     if (aliasRow) {
       if (!account) {
-        await ctx.db.patch(aliasRow._id, { xUserId: args.xUserId, idUnknown: false });
+        await ctx.db.patch(aliasRow._id, {
+          xUserId: args.xUserId,
+          idUnknown: false,
+          syncedAt,
+        });
         account = await ctx.db.get(aliasRow._id);
       } else if (aliasRow._id !== account._id) {
         // The SUM operator: two distinct rows for the same person, folded into one.
@@ -100,6 +105,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
           lastActionAt: summed.lastActionAt,
           blockCount: summed.blockCount,
           muteCount: summed.muteCount,
+          syncedAt,
         });
         await ctx.db.delete(aliasRow._id);
         account = await ctx.db.get(account._id);
@@ -127,6 +133,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
       blockCount: rollup.blockCount,
       muteCount: rollup.muteCount,
       status: rollup.status,
+      syncedAt,
     });
   } else {
     await ctx.db.patch(account._id, {
@@ -137,6 +144,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
       blockCount: rollup.blockCount,
       muteCount: rollup.muteCount,
       status: rollup.status,
+      syncedAt,
     });
   }
 
@@ -213,6 +221,46 @@ export const listBlocked = query({
       muteCount: account.muteCount,
       status: account.status,
     }));
+  },
+});
+
+export const listBlockedDelta = query({
+  args: { since: v.optional(v.number()) },
+  returns: v.object({
+    c: v.number(),
+    b: v.number(),
+    r: v.array(v.array(v.union(v.string(), v.number()))),
+  }),
+  handler: async (ctx, args) => {
+    const serverNow = Date.now();
+    const since = args.since;
+    const accounts =
+      since === undefined
+        ? await ctx.db
+            .query("blockedAccounts")
+            .withIndex("by_owner", (q) => q.eq("owner", OWNER))
+            .collect()
+        : await ctx.db
+            .query("blockedAccounts")
+            .withIndex("by_owner_synced", (q) => q.eq("owner", OWNER).gte("syncedAt", since))
+            .collect();
+
+    const rows = accounts.map((account) => ({
+      xUserId: account.xUserId,
+      handle: account.handle,
+      idUnknown: account.idUnknown,
+      firstActionAt: account.firstActionAt,
+      lastActionAt: account.lastActionAt,
+      blockCount: account.blockCount,
+      muteCount: account.muteCount,
+      status: account.status,
+    }));
+    const compact = encodeCompactBlockedPull(rows, serverNow);
+    return {
+      c: compact.c,
+      b: compact.b,
+      r: compact.r.map((row) => [...row]),
+    };
   },
 });
 

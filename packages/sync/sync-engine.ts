@@ -25,6 +25,8 @@ import {
   type WhitelistOutboxItem,
 } from "../storage/whitelist-store";
 
+export type PullDeltaResult<Remote> = { items: Remote[]; cursor?: number | undefined };
+
 /**
  * The cloud transport seam, spoken entirely in the collection's own vocabulary
  * (outbox items in, accepted action ids out, remote rows on pull) — the Convex wire
@@ -38,6 +40,7 @@ export type CloudAdapter<Item = OutboxItem, Remote = RemoteAccount> = {
   isConfigured(): boolean;
   push(items: Item[]): Promise<string[]>;
   pull(): Promise<Remote[]>;
+  pullDelta?(since?: number): Promise<PullDeltaResult<Remote>>;
   clear?(): Promise<void>;
 };
 
@@ -110,7 +113,7 @@ export const SYNCED_COLLECTIONS: readonly AnySyncedCollection[] = [
  *  be before an auto-sync considers the local view stale. */
 export const SYNC_STALE_MS = 15 * 60 * 1000;
 
-export type SyncMeta = { lastSyncAt?: number };
+export type SyncMeta = { lastSyncAt?: number; pullCursor?: number };
 
 export type SyncOutcome =
   | { status: "unconfigured" }
@@ -159,7 +162,8 @@ export async function runCloudSync<Item, Remote>(
     return { status: "unconfigured" };
   }
 
-  if ((await getSyncMeta(collection.metaKey)).lastSyncAt === undefined) {
+  const meta = await getSyncMeta(collection.metaKey);
+  if (meta.lastSyncAt === undefined) {
     await collection.store.backfill?.();
   }
 
@@ -171,12 +175,26 @@ export async function runCloudSync<Item, Remote>(
     const synced = await adapter.push(pending);
     await collection.store.markSynced(synced);
   }
-  const remote = await adapter.pull();
-  await collection.store.mergeRemote(remote);
+  let pulledCount: number;
+  let nextCursor: number | undefined;
+  if (adapter.pullDelta) {
+    const delta = await adapter.pullDelta(meta.pullCursor);
+    await collection.store.mergeRemote(delta.items);
+    pulledCount = delta.items.length;
+    nextCursor = delta.cursor;
+  } else {
+    const remote = await adapter.pull();
+    await collection.store.mergeRemote(remote);
+    pulledCount = remote.length;
+    nextCursor = undefined;
+  }
 
   const at = now();
-  await writeSyncMeta(collection.metaKey, { lastSyncAt: at });
-  return { status: "synced", pushed: pendingCount, pulled: remote.length, at };
+  await writeSyncMeta(
+    collection.metaKey,
+    nextCursor !== undefined ? { lastSyncAt: at, pullCursor: nextCursor } : { lastSyncAt: at },
+  );
+  return { status: "synced", pushed: pendingCount, pulled: pulledCount, at };
 }
 
 /**
