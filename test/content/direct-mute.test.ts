@@ -33,7 +33,9 @@ describe("direct mute flow", () => {
     expect(request.options.headers["X-Csrf-Token"]).toBe("csrf-token");
     expect(request.options.headers["X-Twitter-Active-User"]).toBe("yes");
     expect(request.options.headers["X-Twitter-Auth-Type"]).toBe("OAuth2Session");
-    expect(request.options.body).toBe("screen_name=test_user");
+    expect(request.options.body).toBe(
+      "screen_name=test_user&skip_status=true&include_entities=false",
+    );
   });
 
   test("DM-02 mutes directly without the X More menu or confirmation modal", async () => {
@@ -46,7 +48,9 @@ describe("direct mute flow", () => {
     expect(result).toEqual({ status: "muted", username: "direct_user" });
     expect(fetchStub.calls).toHaveLength(1);
     expect(fetchStub.calls[0]?.url).toBe("https://api.x.com/1.1/mutes/users/create.json");
-    expect(fetchStub.calls[0]?.init?.body).toBe("screen_name=direct_user");
+    expect(fetchStub.calls[0]?.init?.body).toBe(
+      "screen_name=direct_user&skip_status=true&include_entities=false",
+    );
     expect(moreButton.clicks).toBe(0);
     expect(document.querySelector('[data-testid="confirmationSheetConfirm"]')).toBeNull();
   });
@@ -108,7 +112,7 @@ describe("muteUserDirectly", () => {
     const call = fetchStub.calls[0]!;
     expect(call.url).toBe("https://api.x.com/1.1/mutes/users/create.json");
     expect(call.init?.method).toBe("POST");
-    expect(call.init?.body).toBe("screen_name=direct_user");
+    expect(call.init?.body).toBe("screen_name=direct_user&skip_status=true&include_entities=false");
   });
 
   test("DM-07 throws with the HTTP status when the mute API rejects", async () => {
