@@ -21,9 +21,9 @@ import {
   foldAccountSnapshot,
   mergeBlockedAccount,
   summarizeAccounts,
-  type BlockAction,
   type BlockedAccount,
   type BlockedStats,
+  type OutboxItem,
   type RecordInput,
   type RemoteAccountSnapshot,
 } from "./blocked-merge";
@@ -88,13 +88,7 @@ function readOutbox(all: Record<string, unknown>): {
 type AccountMap = Record<string, BlockedAccount>;
 
 /** One queued action awaiting a push to the cloud backup. */
-export type OutboxItem = {
-  accountKey: string;
-  xUserId?: string;
-  handle: string;
-  idUnknown: boolean;
-  action: BlockAction;
-};
+export type { OutboxItem };
 
 /** Row shape returned by the Convex `listBlockedPage` query, merged back in on pull. The single
  *  definition lives in blocked-merge alongside the fold that consumes it. */

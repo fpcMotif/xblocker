@@ -13,11 +13,18 @@
 //   VITE_CONVEX_URL — your deployment URL, e.g. https://your-app-123.convex.cloud
 
 import {
+  encodeCompactBlockedPush,
   outboxItemToRecordArgs,
   outboxToRecordBatches,
+  type CompactBlockedPushPayload,
   type RecordActionArgs,
 } from "../cloud-wire";
-import { whitelistOutboxToBatches, type WhitelistUpsertArgs } from "../whitelist-wire";
+import {
+  encodeCompactWhitelistPush,
+  whitelistOutboxToBatches,
+  type CompactWhitelistPushPayload,
+  type WhitelistUpsertArgs,
+} from "../whitelist-wire";
 import type { OutboxItem, RemoteAccount } from "../../storage/blocked-store";
 import type { RemoteWhitelistEntry, WhitelistOutboxItem } from "../../storage/whitelist-store";
 import { isCloudConfigured, readConvexUrl } from "./cloud-config";
@@ -83,11 +90,15 @@ const convex = {
     callConvex<null>("mutation", "blocked:recordAction", args),
   recordActions: (args: { actions: RecordActionArgs[] }) =>
     callConvex<null>("mutation", "blocked:recordActions", args),
+  recordActionsCompact: (args: { payload: CompactBlockedPushPayload }) =>
+    callConvex<null>("mutation", "blocked:recordActionsCompact", args),
   listBlockedPage: (args: PaginationArgs) =>
     callConvex<BlockedPage>("query", "blocked:listBlockedPage", args),
   clearOwner: () => callConvex<boolean>("mutation", "blocked:clearOwner", {}),
   upsertWhitelistEntries: (args: { entries: WhitelistUpsertArgs[] }) =>
     callConvex<null>("mutation", "whitelist:upsertWhitelistEntries", args),
+  upsertWhitelistCompact: (args: { payload: CompactWhitelistPushPayload }) =>
+    callConvex<null>("mutation", "whitelist:upsertWhitelistCompact", args),
   listWhitelist: () => callConvex<RemoteWhitelistEntry[]>("query", "whitelist:listWhitelist", {}),
   listWhitelistPage: (args: PaginationArgs) =>
     callConvex<WhitelistPage>("query", "whitelist:listWhitelistPage", args),
@@ -118,8 +129,22 @@ export async function pushOutbox(
   onAccepted?: (actionIds: string[]) => Promise<void>,
 ): Promise<string[]> {
   const synced: string[] = [];
+  let compactUnsupported = false;
   let batchUnsupported = false;
   for (const batch of outboxToRecordBatches(items, PUSH_BATCH_SIZE)) {
+    if (!compactUnsupported) {
+      try {
+        await convex.recordActionsCompact({
+          payload: encodeCompactBlockedPush(batch.args),
+        });
+        await onAccepted?.(batch.actionIds);
+        synced.push(...batch.actionIds);
+        continue;
+      } catch (error) {
+        if (!isMissingFunctionError(error)) throw error;
+        compactUnsupported = true;
+      }
+    }
     if (!batchUnsupported) {
       try {
         await convex.recordActions({ actions: batch.args });
@@ -192,7 +217,21 @@ export async function pushWhitelistOutbox(
   onAccepted?: (actionIds: string[]) => Promise<void>,
 ): Promise<string[]> {
   const synced: string[] = [];
+  let compactUnsupported = false;
   for (const batch of whitelistOutboxToBatches(items, PUSH_BATCH_SIZE)) {
+    if (!compactUnsupported) {
+      try {
+        await convex.upsertWhitelistCompact({
+          payload: encodeCompactWhitelistPush(batch.args),
+        });
+        await onAccepted?.(batch.actionIds);
+        synced.push(...batch.actionIds);
+        continue;
+      } catch (error) {
+        if (!isMissingFunctionError(error)) throw error;
+        compactUnsupported = true;
+      }
+    }
     await convex.upsertWhitelistEntries({ entries: batch.args });
     await onAccepted?.(batch.actionIds);
     synced.push(...batch.actionIds);

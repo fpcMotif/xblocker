@@ -2,7 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { applyAccountRollup, sumAccountRollups } from "../packages/storage/blocked-merge";
 import { paginationOptsValidator } from "convex/server";
-
+import { decodeCompactBlockedPush } from "../packages/sync/cloud-wire";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 
 const kindValidator = v.union(v.literal("block"), v.literal("mute"), v.literal("unblock"));
@@ -182,6 +182,22 @@ export const recordActions = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     for (const action of args.actions) {
+      await applyRecordAction(ctx, action);
+    }
+    return null;
+  },
+});
+
+export const recordActionsCompact = mutation({
+  args: {
+    payload: v.object({
+      b: v.number(),
+      a: v.array(v.array(v.union(v.string(), v.number()))),
+    }),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    for (const action of decodeCompactBlockedPush(args.payload)) {
       await applyRecordAction(ctx, action);
     }
     return null;
