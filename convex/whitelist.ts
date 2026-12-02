@@ -1,7 +1,8 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 
 import { applyWhitelistUpsert } from "../packages/storage/whitelist-merge";
-import { mutation, query } from "./_generated/server";
+import { decodeCompactWhitelistPush } from "../packages/sync/whitelist-wire";
+import { mutation, query, type MutationCtx } from "./_generated/server";
 
 // Shape of each row returned by listWhitelist — mirrors RemoteWhitelistEntry in
 // packages/storage/whitelist-merge.ts (the local store's mergeRemote consumes it).
@@ -23,6 +24,32 @@ const upsertEntryArgs = {
   clientActionId: v.string(),
 };
 
+const upsertEntryArgsValidator = v.object(upsertEntryArgs);
+type WhitelistEntryInput = Infer<typeof upsertEntryArgsValidator>;
+
+async function applyWhitelistEntries(
+  ctx: MutationCtx,
+  entries: readonly WhitelistEntryInput[],
+): Promise<void> {
+  for (const entry of entries) {
+    const existing = await ctx.db
+      .query("whitelistEntries")
+      .withIndex("by_owner_handle", (q) =>
+        q.eq("owner", OWNER).eq("handle", entry.handle),
+      )
+      // .first() (not .unique()) so a stray duplicate self-heals instead of wedging sync.
+      .first();
+
+    const folded = applyWhitelistUpsert(existing ?? undefined, entry);
+    if (!folded) continue; // replayed or stale upsert: the row already won
+    if (existing) {
+      await ctx.db.patch(existing._id, folded);
+    } else {
+      await ctx.db.insert("whitelistEntries", { owner: OWNER, ...folded });
+    }
+  }
+}
+
 // Batched upsert-by-handle: one HTTP round-trip and one transaction for a whole
 // outbox chunk. The last-write-wins arithmetic (apply on newer-or-equal updatedAt,
 // no-op on a replayed clientActionId) is not reimplemented here — it comes from
@@ -33,26 +60,24 @@ const upsertEntryArgs = {
 // fake-cloud test in packages/storage/tests/whitelist-store.test.ts exercises the same
 // shared fold and pins the replay/stale/apply distinctions.
 export const upsertWhitelistEntries = mutation({
-  args: { entries: v.array(v.object(upsertEntryArgs)) },
+  args: { entries: v.array(upsertEntryArgsValidator) },
   returns: v.null(),
   handler: async (ctx, args) => {
-    for (const entry of args.entries) {
-      const existing = await ctx.db
-        .query("whitelistEntries")
-        .withIndex("by_owner_handle", (q) =>
-          q.eq("owner", OWNER).eq("handle", entry.handle),
-        )
-        // .first() (not .unique()) so a stray duplicate self-heals instead of wedging sync.
-        .first();
+    await applyWhitelistEntries(ctx, args.entries);
+    return null;
+  },
+});
 
-      const folded = applyWhitelistUpsert(existing ?? undefined, entry);
-      if (!folded) continue; // replayed or stale upsert: the row already won
-      if (existing) {
-        await ctx.db.patch(existing._id, folded);
-      } else {
-        await ctx.db.insert("whitelistEntries", { owner: OWNER, ...folded });
-      }
-    }
+export const upsertWhitelistCompact = mutation({
+  args: {
+    payload: v.object({
+      b: v.number(),
+      e: v.array(v.array(v.union(v.string(), v.number()))),
+    }),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await applyWhitelistEntries(ctx, decodeCompactWhitelistPush(args.payload));
     return null;
   },
 });

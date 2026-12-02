@@ -16,11 +16,18 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import {
+  encodeCompactBlockedPush,
   outboxItemToRecordArgs,
   outboxToRecordBatches,
+  type CompactBlockedPushPayload,
   type RecordActionArgs,
 } from "../cloud-wire";
-import { whitelistOutboxToBatches, type WhitelistUpsertArgs } from "../whitelist-wire";
+import {
+  encodeCompactWhitelistPush,
+  whitelistOutboxToBatches,
+  type CompactWhitelistPushPayload,
+  type WhitelistUpsertArgs,
+} from "../whitelist-wire";
 import type { OutboxItem, RemoteAccount } from "../../storage/blocked-store";
 import type { RemoteWhitelistEntry, WhitelistOutboxItem } from "../../storage/whitelist-store";
 import { isCloudConfigured, readConvexUrl } from "./cloud-config";
@@ -43,6 +50,11 @@ const recordActionRef = makeFunctionReference<"mutation", RecordActionArgs, null
 const recordActionsRef = makeFunctionReference<"mutation", { actions: RecordActionArgs[] }, null>(
   "blocked:recordActions",
 );
+const recordActionsCompactRef = makeFunctionReference<
+  "mutation",
+  { payload: CompactBlockedPushPayload },
+  null
+>("blocked:recordActionsCompact");
 const listBlockedRef = makeFunctionReference<"query", Record<string, never>, RemoteAccount[]>(
   "blocked:listBlocked",
 );
@@ -54,6 +66,11 @@ const upsertWhitelistEntriesRef = makeFunctionReference<
   { entries: WhitelistUpsertArgs[] },
   null
 >("whitelist:upsertWhitelistEntries");
+const upsertWhitelistCompactRef = makeFunctionReference<
+  "mutation",
+  { payload: CompactWhitelistPushPayload },
+  null
+>("whitelist:upsertWhitelistCompact");
 const listWhitelistRef = makeFunctionReference<
   "query",
   Record<string, never>,
@@ -93,8 +110,21 @@ function isMissingFunctionError(error: unknown): boolean {
  *  wrapper around it. */
 export async function pushOutbox(items: OutboxItem[]): Promise<string[]> {
   const synced: string[] = [];
+  let compactUnsupported = false;
   let batchUnsupported = false;
   for (const batch of outboxToRecordBatches(items, PUSH_BATCH_SIZE)) {
+    if (!compactUnsupported) {
+      try {
+        await client().mutation(recordActionsCompactRef, {
+          payload: encodeCompactBlockedPush(batch.args),
+        });
+        synced.push(...batch.actionIds);
+        continue;
+      } catch (error) {
+        if (!isMissingFunctionError(error)) throw error;
+        compactUnsupported = true;
+      }
+    }
     if (!batchUnsupported) {
       try {
         await client().mutation(recordActionsRef, { actions: batch.args });
@@ -149,7 +179,20 @@ export const convexAdapter = {
  *  so it is unit-tested; this is the thin live-Convex I/O wrapper around it. */
 export async function pushWhitelistOutbox(items: WhitelistOutboxItem[]): Promise<string[]> {
   const synced: string[] = [];
+  let compactUnsupported = false;
   for (const batch of whitelistOutboxToBatches(items, PUSH_BATCH_SIZE)) {
+    if (!compactUnsupported) {
+      try {
+        await client().mutation(upsertWhitelistCompactRef, {
+          payload: encodeCompactWhitelistPush(batch.args),
+        });
+        synced.push(...batch.actionIds);
+        continue;
+      } catch (error) {
+        if (!isMissingFunctionError(error)) throw error;
+        compactUnsupported = true;
+      }
+    }
     await client().mutation(upsertWhitelistEntriesRef, { entries: batch.args });
     synced.push(...batch.actionIds);
   }
