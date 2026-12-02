@@ -128,8 +128,8 @@ describe("max replies setting", () => {
 
     expect(summary).toEqual({ confirmed: 2, skipped: 0, unconfirmed: 0 });
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=reply_user_1",
-      "screen_name=reply_user_2",
+      "screen_name=reply_user_1&skip_status=true&include_entities=false",
+      "screen_name=reply_user_2&skip_status=true&include_entities=false",
     ]);
     for (const call of fetchStub.calls) {
       expect(call.url).toMatch(/\/1\.1\/(blocks\/create|friendships\/show)\.json/);
@@ -155,9 +155,9 @@ describe("max replies setting", () => {
 
     expect(summary).toEqual({ confirmed: 3, skipped: 0, unconfirmed: 0 });
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=reply_user_1",
-      "screen_name=reply_user_2",
-      "screen_name=reply_user_3",
+      "screen_name=reply_user_1&skip_status=true&include_entities=false",
+      "screen_name=reply_user_2&skip_status=true&include_entities=false",
+      "screen_name=reply_user_3&skip_status=true&include_entities=false",
     ]);
     for (const call of fetchStub.calls) {
       expect(call.url).toMatch(/\/1\.1\/(mutes\/users\/create|friendships\/show)\.json/);

@@ -81,9 +81,9 @@ describe("blockReplies", () => {
 
     expect(summary).toEqual({ confirmed: 3, skipped: 0, unconfirmed: 0 });
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=reply_one",
-      "screen_name=reply_two",
-      "screen_name=reply_three",
+      "screen_name=reply_one&skip_status=true&include_entities=false",
+      "screen_name=reply_two&skip_status=true&include_entities=false",
+      "screen_name=reply_three&skip_status=true&include_entities=false",
     ]);
     // Every confirmed account is confirmed via the relationship lookup, not the 2xx alone.
     expect(confirmCalls(fetchStub.calls)).toHaveLength(3);
@@ -112,11 +112,11 @@ describe("blockReplies", () => {
     // The whitelisted and anonymous replies never reach the network. bad_user's action
     // call is re-issued on every one of its 3 attempts (act+confirm both keep failing).
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=good_one",
-      "screen_name=bad_user",
-      "screen_name=bad_user",
-      "screen_name=bad_user",
-      "screen_name=good_two",
+      "screen_name=good_one&skip_status=true&include_entities=false",
+      "screen_name=bad_user&skip_status=true&include_entities=false",
+      "screen_name=bad_user&skip_status=true&include_entities=false",
+      "screen_name=bad_user&skip_status=true&include_entities=false",
+      "screen_name=good_two&skip_status=true&include_entities=false",
     ]);
   });
 
@@ -270,8 +270,8 @@ describe("blockReplies", () => {
     const summary = await hooks.blockReplies();
 
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=reply_1",
-      "screen_name=reply_2",
+      "screen_name=reply_1&skip_status=true&include_entities=false",
+      "screen_name=reply_2&skip_status=true&include_entities=false",
     ]);
     expect(summary).toEqual({ confirmed: 2, skipped: 0, unconfirmed: 0 });
   });
@@ -307,8 +307,8 @@ describe("blockReplies", () => {
 
     expect(summary).toEqual({ confirmed: 2, skipped: 0, unconfirmed: 0 });
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=reply_one",
-      "screen_name=reply_two",
+      "screen_name=reply_one&skip_status=true&include_entities=false",
+      "screen_name=reply_two&skip_status=true&include_entities=false",
     ]);
     for (const reply of replies) {
       expect(reply.dataset.xbBlocked).toBe("true");
@@ -334,8 +334,8 @@ describe("blockReplies", () => {
 
     expect(summary).toEqual({ confirmed: 2, skipped: 0, unconfirmed: 0 });
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=reply_one",
-      "screen_name=reply_two",
+      "screen_name=reply_one&skip_status=true&include_entities=false",
+      "screen_name=reply_two&skip_status=true&include_entities=false",
     ]);
     for (const reply of replies) {
       expect(reply.dataset.xbBlocked).toBe("true");
@@ -357,8 +357,8 @@ describe("blockReplies", () => {
 
     expect(summary).toEqual({ confirmed: 2, skipped: 0, unconfirmed: 0 });
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=safe_user",
-      "screen_name=good_one",
+      "screen_name=safe_user&skip_status=true&include_entities=false",
+      "screen_name=good_one&skip_status=true&include_entities=false",
     ]);
   });
 
@@ -370,7 +370,9 @@ describe("blockReplies", () => {
     const summary = await hooks.blockReplies();
 
     expect(summary).toEqual({ confirmed: 1, skipped: 1, unconfirmed: 0 });
-    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual(["screen_name=good_one"]);
+    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
+      "screen_name=good_one&skip_status=true&include_entities=false",
+    ]);
   });
 
   test("BULK-22 reads the settings blob exactly once per batch, not once per reply", async () => {
@@ -401,7 +403,9 @@ describe("blockReplies", () => {
     const summary = await hooks.blockReplies();
 
     expect(summary).toEqual({ confirmed: 1, skipped: 1, unconfirmed: 0 });
-    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual(["screen_name=other_user"]);
+    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
+      "screen_name=other_user&skip_status=true&include_entities=false",
+    ]);
     expect(confirmCalls(fetchStub.calls)).toHaveLength(1);
   });
 
@@ -413,7 +417,9 @@ describe("blockReplies", () => {
     const summary = await hooks.blockReplies();
 
     expect(summary).toEqual({ confirmed: 1, skipped: 0, unconfirmed: 0 });
-    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual(["screen_name=author"]);
+    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
+      "screen_name=author&skip_status=true&include_entities=false",
+    ]);
   });
 
   test("BULK-34 falls back to the status URL when the main byline has no valid handle", async () => {
@@ -462,7 +468,7 @@ describe("blockReplies", () => {
 
     expect(summary).toEqual({ confirmed: 1, skipped: 3, unconfirmed: 0 });
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=ordinary_user",
+      "screen_name=ordinary_user&skip_status=true&include_entities=false",
     ]);
     expect(confirmCalls(fetchStub.calls)).toHaveLength(1);
   });
@@ -479,7 +485,9 @@ describe("blockReplies", () => {
     const summary = await hooks.blockReplies();
 
     expect(summary).toEqual({ confirmed: 1, skipped: 0, unconfirmed: 0 });
-    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual(["screen_name=paper_user"]);
+    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
+      "screen_name=paper_user&skip_status=true&include_entities=false",
+    ]);
   });
 
   test("BULK-23 retries with backoff and confirms once the account call finally succeeds", async () => {
@@ -610,6 +618,65 @@ describe("blockReplies", () => {
       raw.restore();
     }
   });
+
+  test("BULK-35 deduplicates repeated handles case-insensitively within a block batch", async () => {
+    fetchStub = installFetchStub(() => ({ ok: true, status: 200 }));
+    const replies = populateTweetPage(["spammer", "Spammer", "other_user", "SPAMMER"]);
+    const progress: Array<{ done: number; total: number }> = [];
+
+    const summary = await hooks.blockReplies((update) => {
+      progress.push({ ...update });
+    });
+
+    expect(summary).toEqual({ confirmed: 4, skipped: 0, unconfirmed: 0 });
+    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
+      "screen_name=spammer&skip_status=true&include_entities=false",
+      "screen_name=other_user&skip_status=true&include_entities=false",
+    ]);
+    expect(confirmCalls(fetchStub.calls)).toHaveLength(2);
+    for (const reply of replies) {
+      expect(reply.dataset.xbBlocked).toBe("true");
+    }
+    expect(progress).toEqual([
+      { done: 1, total: 4 },
+      { done: 2, total: 4 },
+      { done: 3, total: 4 },
+      { done: 4, total: 4 },
+    ]);
+    const accounts = await blockedStore.list();
+    expect(accounts).toHaveLength(2);
+    const spammerAccount = accounts.find((account) => account.handle.toLowerCase() === "spammer");
+    expect(spammerAccount?.blockCount).toBe(1);
+    expect(spammerAccount?.actions).toHaveLength(1);
+    expect(await blockedStore.pending()).toHaveLength(2);
+  });
+
+  test("BULK-36 skips articles already marked blocked in the DOM without network traffic", async () => {
+    fetchStub = installFetchStub(() => ({ ok: true, status: 200 }));
+    const replies = populateTweetPage(["already_blocked", "fresh_user"]);
+    const [preMarked, freshReply] = replies;
+    expect(preMarked).toBeDefined();
+    if (preMarked) {
+      preMarked.dataset.xbBlocked = "true";
+    }
+    const progress: Array<{ done: number; total: number }> = [];
+
+    const summary = await hooks.blockReplies((update) => {
+      progress.push({ ...update });
+    });
+
+    expect(summary).toEqual({ confirmed: 1, skipped: 1, unconfirmed: 0 });
+    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
+      "screen_name=fresh_user&skip_status=true&include_entities=false",
+    ]);
+    expect(confirmCalls(fetchStub.calls)).toHaveLength(1);
+    expect(freshReply?.dataset.xbBlocked).toBe("true");
+    expect(progress).toEqual([
+      { done: 1, total: 2 },
+      { done: 2, total: 2 },
+    ]);
+    expect((await blockedStore.list()).map((account) => account.handle)).toEqual(["fresh_user"]);
+  });
 });
 
 describe("muteReplies", () => {
@@ -656,7 +723,10 @@ describe("muteReplies", () => {
     for (const call of mutes) {
       expect(call.url).toBe("https://api.x.com/1.1/mutes/users/create.json");
     }
-    expect(mutes.map(requestBodyText)).toEqual(["screen_name=reply_one", "screen_name=reply_two"]);
+    expect(mutes.map(requestBodyText)).toEqual([
+      "screen_name=reply_one&skip_status=true&include_entities=false",
+      "screen_name=reply_two&skip_status=true&include_entities=false",
+    ]);
     // The confirmation call is the shared relationship lookup, not a mute-specific one.
     expect(confirmCalls(fetchStub.calls)).toHaveLength(2);
     expect(progress).toEqual([
@@ -679,10 +749,10 @@ describe("muteReplies", () => {
 
     expect(summary).toEqual({ confirmed: 1, skipped: 1, unconfirmed: 1 });
     expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
-      "screen_name=bad_user",
-      "screen_name=bad_user",
-      "screen_name=bad_user",
-      "screen_name=good_one",
+      "screen_name=bad_user&skip_status=true&include_entities=false",
+      "screen_name=bad_user&skip_status=true&include_entities=false",
+      "screen_name=bad_user&skip_status=true&include_entities=false",
+      "screen_name=good_one&skip_status=true&include_entities=false",
     ]);
     expect(isBatchRunning()).toBe(false);
   });
@@ -718,5 +788,45 @@ describe("muteReplies", () => {
 
     expect(summary).toEqual({ confirmed: 0, skipped: 1, unconfirmed: 0 });
     expect(fetchStub.calls).toHaveLength(0);
+  });
+
+  test("BULK-37 deduplicates repeated handles case-insensitively within a mute batch", async () => {
+    fetchStub = installFetchStub(() => ({ ok: true, status: 200 }));
+    const replies = populateTweetPage(["spammer", "Spammer"]);
+
+    const summary = await hooks.muteReplies();
+
+    expect(summary).toEqual({ confirmed: 2, skipped: 0, unconfirmed: 0 });
+    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
+      "screen_name=spammer&skip_status=true&include_entities=false",
+    ]);
+    expect(confirmCalls(fetchStub.calls)).toHaveLength(1);
+    for (const reply of replies) {
+      expect(reply.dataset.xbBlocked).toBe("true");
+    }
+    const accounts = await blockedStore.list();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.muteCount).toBe(1);
+    expect(accounts[0]?.actions).toHaveLength(1);
+  });
+
+  test("BULK-38 skips articles already marked blocked in the DOM during mute batches", async () => {
+    fetchStub = installFetchStub(() => ({ ok: true, status: 200 }));
+    const replies = populateTweetPage(["already_marked", "fresh_user"]);
+    const [preMarked, freshReply] = replies;
+    expect(preMarked).toBeDefined();
+    if (preMarked) {
+      preMarked.dataset.xbBlocked = "true";
+    }
+
+    const summary = await hooks.muteReplies();
+
+    expect(summary).toEqual({ confirmed: 1, skipped: 1, unconfirmed: 0 });
+    expect(actionCalls(fetchStub.calls).map(requestBodyText)).toEqual([
+      "screen_name=fresh_user&skip_status=true&include_entities=false",
+    ]);
+    expect(confirmCalls(fetchStub.calls)).toHaveLength(1);
+    expect(freshReply?.dataset.xbBlocked).toBe("true");
+    expect((await blockedStore.list()).map((account) => account.handle)).toEqual(["fresh_user"]);
   });
 });
