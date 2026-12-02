@@ -28,6 +28,7 @@ import {
   whitelistCollection,
   WHITELIST_SYNC_META_KEY,
   type CloudAdapter,
+  type PullDeltaResult,
   type SyncedCollection,
 } from "../sync-engine.ts";
 import type { OutboxItem, RemoteAccount } from "../../storage/blocked-store.ts";
@@ -212,6 +213,187 @@ describe("runCloudSync", () => {
     } finally {
       if (originalUrl !== undefined) process.env["VITE_CONVEX_URL"] = originalUrl;
     }
+  });
+
+  function makeDeltaAdapter(
+    pullDeltaImpl: (since?: number) => Promise<PullDeltaResult<RemoteAccount>>,
+  ) {
+    const calls = {
+      isConfigured: 0,
+      push: 0,
+      pull: 0,
+      pullDelta: [] as Array<number | undefined>,
+    };
+    const adapter: CloudAdapter = {
+      isConfigured() {
+        calls.isConfigured += 1;
+        return true;
+      },
+      async push(items) {
+        calls.push += 1;
+        return items.map((item) => item.action.actionId);
+      },
+      async pull() {
+        calls.pull += 1;
+        return [];
+      },
+      async pullDelta(since) {
+        calls.pullDelta.push(since);
+        return pullDeltaImpl(since);
+      },
+      async clear() {},
+    };
+    return { adapter, calls };
+  }
+
+  test("SE-09 first sync with pullDelta calls pullDelta(undefined), skips pull(), merges items, and stores pullCursor", async () => {
+    const remoteRow: RemoteAccount = {
+      xUserId: "2",
+      handle: "other",
+      idUnknown: false,
+      firstActionAt: 1,
+      lastActionAt: 1,
+      blockCount: 1,
+      muteCount: 0,
+      status: "active",
+    };
+    const { adapter, calls } = makeDeltaAdapter(async () => ({
+      items: [remoteRow],
+      cursor: 1500,
+    }));
+
+    const outcome = await runCloudSync(
+      blockedCollection,
+      () => 12345,
+      () => Promise.resolve(adapter),
+    );
+
+    expect(outcome).toEqual({ status: "synced", pushed: 0, pulled: 1, at: 12345 });
+    expect(calls.pull).toBe(0);
+    expect(calls.pullDelta).toEqual([undefined]);
+    expect(storageFake.data["blockedAccounts"]).toMatchObject({ "2": { handle: "other" } });
+    expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 12345, pullCursor: 1500 });
+  });
+
+  test("SE-10 subsequent sync passes stored pullCursor to pullDelta and updates it", async () => {
+    storageFake.data[SYNC_META_KEY] = { lastSyncAt: 1000, pullCursor: 1500 };
+    const remoteRow: RemoteAccount = {
+      xUserId: "3",
+      handle: "delta",
+      idUnknown: false,
+      firstActionAt: 2,
+      lastActionAt: 2,
+      blockCount: 1,
+      muteCount: 0,
+      status: "active",
+    };
+    const { adapter, calls } = makeDeltaAdapter(async () => ({
+      items: [remoteRow],
+      cursor: 2500,
+    }));
+
+    const outcome = await runCloudSync(
+      blockedCollection,
+      () => 2000,
+      () => Promise.resolve(adapter),
+    );
+
+    expect(outcome).toEqual({ status: "synced", pushed: 0, pulled: 1, at: 2000 });
+    expect(calls.pull).toBe(0);
+    expect(calls.pullDelta).toEqual([1500]);
+    expect(storageFake.data["blockedAccounts"]).toMatchObject({ "3": { handle: "delta" } });
+    expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 2000, pullCursor: 2500 });
+  });
+
+  test("SE-11 empty delta response calls mergeRemote([]), updates lastSyncAt and pullCursor, and returns zero pulled", async () => {
+    storageFake.data[SYNC_META_KEY] = { lastSyncAt: 1000, pullCursor: 1500 };
+    const mergedBatches: RemoteAccount[][] = [];
+    const spiedCollection: SyncedCollection<OutboxItem, RemoteAccount> = {
+      ...blockedCollection,
+      store: {
+        ...blockedCollection.store,
+        mergeRemote: async (remote) => {
+          mergedBatches.push(remote);
+          return blockedCollection.store.mergeRemote(remote);
+        },
+      },
+    };
+    const { adapter, calls } = makeDeltaAdapter(async () => ({
+      items: [],
+      cursor: 2000,
+    }));
+
+    const outcome = await runCloudSync(
+      spiedCollection,
+      () => 3000,
+      () => Promise.resolve(adapter),
+    );
+
+    expect(outcome).toEqual({ status: "synced", pushed: 0, pulled: 0, at: 3000 });
+    expect(calls.pull).toBe(0);
+    expect(calls.pullDelta).toEqual([1500]);
+    expect(mergedBatches).toEqual([[]]);
+    expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 3000, pullCursor: 2000 });
+  });
+
+  test("SE-12 fallback delta with cursor: undefined omits pullCursor from sync meta", async () => {
+    storageFake.data[SYNC_META_KEY] = { lastSyncAt: 1000, pullCursor: 1500 };
+    const remoteRow: RemoteAccount = {
+      xUserId: "4",
+      handle: "fallback",
+      idUnknown: false,
+      firstActionAt: 3,
+      lastActionAt: 3,
+      blockCount: 1,
+      muteCount: 0,
+      status: "active",
+    };
+    const { adapter, calls } = makeDeltaAdapter(async () => ({
+      items: [remoteRow],
+      cursor: undefined,
+    }));
+
+    const outcome = await runCloudSync(
+      blockedCollection,
+      () => 4000,
+      () => Promise.resolve(adapter),
+    );
+
+    expect(outcome).toEqual({ status: "synced", pushed: 0, pulled: 1, at: 4000 });
+    expect(calls.pull).toBe(0);
+    expect(calls.pullDelta).toEqual([1500]);
+    expect(storageFake.data["blockedAccounts"]).toMatchObject({ "4": { handle: "fallback" } });
+    expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 4000 });
+    expect(Object.keys(await getSyncMeta())).toEqual(["lastSyncAt"]);
+  });
+
+  test("SE-13 legacy adapter without pullDelta calls pull() and omits pullCursor", async () => {
+    storageFake.data[SYNC_META_KEY] = { lastSyncAt: 1000, pullCursor: 1500 };
+    const { adapter, calls } = makeAdapter({
+      pull: async () => [
+        {
+          xUserId: "5",
+          handle: "legacy",
+          idUnknown: false,
+          firstActionAt: 4,
+          lastActionAt: 4,
+          blockCount: 1,
+          muteCount: 0,
+          status: "active",
+        },
+      ],
+    });
+
+    const outcome = await runCloudSync(
+      blockedCollection,
+      () => 5000,
+      () => Promise.resolve(adapter),
+    );
+
+    expect(outcome).toEqual({ status: "synced", pushed: 0, pulled: 1, at: 5000 });
+    expect(calls).toEqual({ isConfigured: 1, push: 0, pull: 1 });
+    expect(storageFake.data["blockedAccounts"]).toMatchObject({ "5": { handle: "legacy" } });
+    expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 5000 });
   });
 });
 
