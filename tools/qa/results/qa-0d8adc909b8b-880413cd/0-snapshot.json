@@ -1,0 +1,48 @@
+{
+  "lifecycle": {
+    "effectiveLaunch": {
+      "browserLaunched": true,
+      "engine": "chrome",
+      "launchHash": 2962258177951516700
+    },
+    "launched": false,
+    "relaunchedBrowser": false,
+    "restartedBackground": false,
+    "restoreStatus": "not_configured",
+    "reused": true,
+    "saveStatus": "not_attempted"
+  },
+  "origin": "chrome-extension://fpdfmflmghknmafmhcgagfjaodbpicpl/popup.html",
+  "refs": {
+    "e1": {
+      "name": "XBlocker",
+      "role": "heading"
+    },
+    "e2": {
+      "name": "",
+      "role": "LabelText"
+    },
+    "e3": {
+      "name": "",
+      "role": "LabelText"
+    },
+    "e4": {
+      "name": "Open settings",
+      "role": "button"
+    },
+    "e5": {
+      "name": "Protect whitelist Whitelisted handles are skipped during bulk actions.",
+      "role": "checkbox"
+    },
+    "e6": {
+      "name": "Confirm destructive actions Ask before removing whitelist entries.",
+      "role": "checkbox"
+    },
+    "e7": {
+      "name": "Turn on in settings",
+      "role": "button"
+    }
+  },
+  "removedRefs": [],
+  "snapshot": "- heading \"XBlocker\" [level=1, ref=e1]\n- LabelText \"Protect whitelistWhitelisted handles are skipped during bulk actions.\" [ref=e2] clickable [cursor:pointer]\n  - checkbox \"Protect whitelist Whitelisted handles are skipped during bulk actions.\" [checked=true, ref=e5]\n- LabelText \"Confirm destructive actionsAsk before removing whitelist entries.\" [ref=e3] clickable [cursor:pointer]\n  - checkbox \"Confirm destructive actions Ask before removing whitelist entries.\" [checked=true, ref=e6]\n- button \"Turn on in settings\" [ref=e7]\n- button \"Open settings\" [ref=e4]"
+}

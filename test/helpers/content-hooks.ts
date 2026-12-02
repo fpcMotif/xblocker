@@ -2,6 +2,8 @@
 // Every content.ts test file must obtain hooks through this module so the
 // __XB_TEST__ flag is guaranteed to be set before the first import.
 
+import { setWindowLocation } from "../setup.ts";
+
 globalThis.__XB_TEST__ = true;
 await import("../../entrypoints/content/index.ts");
 globalThis.__XB_TEST__ = undefined;
@@ -289,4 +291,95 @@ export function installRawFetch(handler: RawFetchHandler): { restore: () => void
       globals["fetch"] = original;
     },
   };
+}
+
+// --- XDS client fixtures -------------------------------------------------------------
+// X's rebuilt web client (rolling out to a subset of accounts) renders posts with no
+// testids. These builders mirror the markup captured from a live en x.com status page
+// (2026-12): the focal post sits in `li[data-index]` inside the conversation <section>,
+// each reply <article> is wrapped by a clickable `div[role="link"][data-href]`, the
+// byline is the hover-card anchor, and a quoted post is a nested <article> inside
+// `[data-slot="embedded-tweet-frame"]`.
+
+export type XdsPostOptions = {
+  author: string;
+  statusId?: string;
+  name?: string;
+  body?: string;
+  /** An @mention link appended to the body text. */
+  mention?: string;
+  /** Omit the byline to exercise the no-byline fallback scan. */
+  byline?: boolean;
+  quoted?: { author: string; statusId: string; body?: string };
+};
+
+function xdsPostInnerHtml(options: XdsPostOptions): string {
+  const id = options.statusId ?? "100";
+  const byline =
+    options.byline === false
+      ? ""
+      : `<div data-anchor-to-hovered-child=""><div><a href="/${options.author}" data-status="active"><div><img alt=""></div></a></div><div><span><a href="/${options.author}"><div dir="auto">${options.name ?? options.author}</div></a></span><span><a href="/${options.author}"><span>@${options.author}</span></a></span></div></div>`;
+  const mention = options.mention ? ` <a href="/${options.mention}">@${options.mention}</a>` : "";
+  const quoted = options.quoted
+    ? `<div role="link" tabindex="0" data-slot="embedded-tweet-frame" data-href="/${options.quoted.author}/status/${options.quoted.statusId}"><article class="flex flex-col">${xdsPostInnerHtml(options.quoted)}</article></div>`
+    : "";
+  return `<div data-post-avatar="true"><div></div></div>${byline}<span><a href="/${options.author}/status/${id}">Nov 28</a></span><div dir="auto" lang="en"><span>${options.body ?? ""}</span>${mention}</div>${quoted}<div role="group"><div data-engagement-action="reply"><a href="/compose/post?in_reply_to=${id}">0</a></div></div>`;
+}
+
+/** Build one XDS post <article> (detached). */
+export function createXdsPostArticle(options: XdsPostOptions): HTMLElement {
+  const article = document.createElement("article");
+  article.className = "flex flex-col gap-1";
+  article.innerHTML = xdsPostInnerHtml(options);
+  return article;
+}
+
+/**
+ * Mount an XDS status page: optional thread-context posts above the focal post, the
+ * focal post (whose permalink is the page URL's status id), then the replies, all as
+ * `li[data-index]` rows of the conversation <section>. Points window.location at the
+ * focal post. Returns the mounted articles.
+ */
+export function populateXdsTweetPage(options: {
+  focal: string;
+  focalId?: string;
+  replies: string[];
+  context?: string[];
+}): { section: HTMLElement; context: HTMLElement[]; focal: HTMLElement; replies: HTMLElement[] } {
+  const focalId = options.focalId ?? "123456789";
+  setWindowLocation(`https://x.com/${options.focal}/status/${focalId}`);
+  const section = document.createElement("section");
+  section.setAttribute("aria-labelledby", "conversation-heading");
+  const heading = document.createElement("h2");
+  heading.id = "conversation-heading";
+  heading.textContent = "Conversation";
+  const list = document.createElement("ul");
+  section.append(heading, list);
+  document.body.appendChild(section);
+
+  let index = 0;
+  const row = (article: HTMLElement, wrapped: boolean): HTMLElement => {
+    const li = document.createElement("li");
+    li.dataset.index = String(index++);
+    if (wrapped) {
+      const wrapper = document.createElement("div");
+      wrapper.setAttribute("role", "link");
+      wrapper.setAttribute("tabindex", "0");
+      wrapper.append(article);
+      li.append(wrapper);
+    } else {
+      li.append(article);
+    }
+    list.append(li);
+    return article;
+  };
+
+  const context = (options.context ?? []).map((author, i) =>
+    row(createXdsPostArticle({ author, statusId: String(500 + i) }), true),
+  );
+  const focal = row(createXdsPostArticle({ author: options.focal, statusId: focalId }), false);
+  const replies = options.replies.map((author, i) =>
+    row(createXdsPostArticle({ author, statusId: String(900 + i) }), true),
+  );
+  return { section, context, focal, replies };
 }

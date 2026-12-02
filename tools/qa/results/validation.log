@@ -1,0 +1,45 @@
+
+WXT 0.20.26
+ℹ Building chrome-mv3 for production with Vite 8.0.16
+✔ Built extension in 685 ms
+  ├─ .output/chrome-mv3/manifest.json                     1.13 kB 
+  ├─ .output/chrome-mv3/options.html                      851 B   
+  ├─ .output/chrome-mv3/popup.html                        452 B   
+  ├─ .output/chrome-mv3/background.js                     36.58 kB
+  ├─ .output/chrome-mv3/chunks/cloud-config-DD9QkruI.js   373 B   
+  ├─ .output/chrome-mv3/chunks/convex-sync-BCuHrJhA.js    17.69 kB
+  ├─ .output/chrome-mv3/chunks/design-tokens-WJbm-Krb.js  19.91 kB
+  ├─ .output/chrome-mv3/chunks/options-BeEmP1H8.js        41.3 kB 
+  ├─ .output/chrome-mv3/chunks/popup-OEzyOVlG.js          12.47 kB
+  ├─ .output/chrome-mv3/content-scripts/content.js        59.83 kB
+  ├─ .output/chrome-mv3/icon/128.png                      2.18 kB 
+  ├─ .output/chrome-mv3/icon/16.png                       356 B   
+  ├─ .output/chrome-mv3/icon/32.png                       656 B   
+  └─ .output/chrome-mv3/icon/48.png                       881 B   
+Σ Total size: 194.67 kB                                 
+✔ Finished in 990 ms
+{
+  "project": "xblocker",
+  "surface": "extension",
+  "passed": true,
+  "checks": [
+    {
+      "page": "popup.html",
+      "runtimeId": "fpdfmflmghknmafmhcgagfjaodbpicpl",
+      "version": "1.0.0",
+      "rendered": true
+    },
+    {
+      "page": "options.html",
+      "runtimeId": "fpdfmflmghknmafmhcgagfjaodbpicpl",
+      "version": "1.0.0",
+      "rendered": true
+    }
+  ],
+  "output": "/Users/martinfan/devv/xblocker/tools/qa/results/qa-0d8adc909b8b-880413cd"
+}
+$ wxt build
+- Preparing...
+
+/assets/stylex.css doesn't exist at build time, it will remain unchanged to be resolved at runtime
+[1G
