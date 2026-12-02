@@ -111,7 +111,11 @@ function createDirectActionRequest(type: DirectActionType, username: string): Di
         ...sessionAuthHeaders(csrfToken),
         "Content-Type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({ screen_name: normalizedUsername }).toString(),
+      body: new URLSearchParams({
+        screen_name: normalizedUsername,
+        skip_status: "true",
+        include_entities: "false",
+      }).toString(),
     },
   };
 }

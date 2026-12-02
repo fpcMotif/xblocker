@@ -256,6 +256,12 @@ async function runAccountLifecycle(
   return { confirmed: false };
 }
 
+function markArticleBlocked(article: Element): void {
+  if (article instanceof HTMLElement) {
+    article.dataset.xbBlocked = "true";
+  }
+}
+
 /**
  * A single reply-batch runner. `running` is closure state (previously a module-level
  * exported mutable flag), so a run's re-entry guard is scoped to the instance instead of a
@@ -299,9 +305,14 @@ export function createReplyBatchRunner(options: ReplyBatchRunnerOptions = {}): R
         : new Set<string>();
       const summary: BatchSummary = { confirmed: 0, skipped: 0, unconfirmed: 0 };
       const unconfirmedHandles: string[] = [];
+      const confirmedHandles = new Set<string>();
       for (const [index, article] of replies.entries()) {
-        const username = resolveUsername(article);
-        if (!username) {
+        const alreadyBlocked =
+          article instanceof HTMLElement && article.dataset.xbBlocked === "true";
+        const username = alreadyBlocked ? null : resolveUsername(article);
+        if (alreadyBlocked) {
+          summary.skipped++;
+        } else if (!username) {
           summary.unconfirmed++;
         } else if (whitelist.has(username.toLowerCase())) {
           // Whitelisted accounts are skipped before they are ever scheduled: no act,
@@ -314,13 +325,15 @@ export function createReplyBatchRunner(options: ReplyBatchRunnerOptions = {}): R
         } else if (settings.protectResearchLinks && hasResearchOrCodeLinks(article)) {
           console.log(`Skipping @${username}: contains arXiv/GitHub link.`);
           summary.skipped++;
+        } else if (confirmedHandles.has(username.toLowerCase())) {
+          markArticleBlocked(article);
+          summary.confirmed++;
         } else {
           const outcome = await runAccountLifecycle(type, username, random);
           if (outcome.confirmed) {
+            confirmedHandles.add(username.toLowerCase());
             summary.confirmed++;
-            if (article instanceof HTMLElement) {
-              article.dataset.xbBlocked = "true";
-            }
+            markArticleBlocked(article);
             await recordAction(type, username, outcome.response);
           } else {
             summary.unconfirmed++;
