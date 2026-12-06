@@ -149,6 +149,8 @@ describe("direct action API base selection", () => {
     expect(request.options.method).toBe("POST");
     expect(request.options.credentials).toBe("include");
     expect(request.options.headers["X-Csrf-Token"]).toBe("cookie-derived-csrf");
-    expect(request.options.body).toBe("screen_name=targetuser");
+    expect(request.options.body).toBe(
+      "screen_name=targetuser&skip_status=true&include_entities=false",
+    );
   });
 });

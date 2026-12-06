@@ -32,12 +32,16 @@ describe("createDirectBlockRequest", () => {
     expect(request.options.headers["X-Csrf-Token"]).toBe("csrf-token");
     expect(request.options.headers["X-Twitter-Active-User"]).toBe("yes");
     expect(request.options.headers["X-Twitter-Auth-Type"]).toBe("OAuth2Session");
-    expect(request.options.body).toBe("screen_name=test_user");
+    expect(request.options.body).toBe(
+      "screen_name=test_user&skip_status=true&include_entities=false",
+    );
   });
 
   test("DB-02 normalizes an @-prefixed handle before sending", () => {
     const request = hooks.createDirectBlockRequest("@test_user");
-    expect(request.options.body).toBe("screen_name=test_user");
+    expect(request.options.body).toBe(
+      "screen_name=test_user&skip_status=true&include_entities=false",
+    );
   });
 
   test("DB-03 targets api.twitter.com when browsing twitter.com", () => {
@@ -85,7 +89,7 @@ describe("blockUserDirectly", () => {
     expect(fetchStub.calls).toHaveLength(1);
     const call = fetchStub.calls[0]!;
     expect(call.url).toBe("https://api.x.com/1.1/blocks/create.json");
-    expect(call.init?.body).toBe("screen_name=direct_user");
+    expect(call.init?.body).toBe("screen_name=direct_user&skip_status=true&include_entities=false");
   });
 
   test("DB-08 throws with the HTTP status on 401 (signed out)", async () => {
@@ -178,7 +182,7 @@ describe("blockTweet", () => {
     expect(fetchStub.calls).toHaveLength(1);
     const call = fetchStub.calls[0]!;
     expect(call.url).toBe("https://api.x.com/1.1/blocks/create.json");
-    expect(call.init?.body).toBe("screen_name=direct_user");
+    expect(call.init?.body).toBe("screen_name=direct_user&skip_status=true&include_entities=false");
     expect(moreButton.clicks).toBe(0);
   });
 
