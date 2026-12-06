@@ -245,8 +245,8 @@ describe("XDS bulk actions", () => {
 
     expect(summary).toEqual({ confirmed: 2, skipped: 0, unconfirmed: 0 });
     expect(actionCalls(stub.calls).map(requestBodyText)).toEqual([
-      "screen_name=reply_one",
-      "screen_name=reply_two",
+      "screen_name=reply_one&skip_status=true&include_entities=false",
+      "screen_name=reply_two&skip_status=true&include_entities=false",
     ]);
     expect(page.replies.every((reply) => reply.dataset.xbBlocked === "true")).toBe(true);
   });
