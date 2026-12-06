@@ -1,0 +1,20 @@
+{
+  "project": "xblocker",
+  "surface": "extension",
+  "passed": true,
+  "checks": [
+    {
+      "page": "popup.html",
+      "runtimeId": "fpdfmflmghknmafmhcgagfjaodbpicpl",
+      "version": "1.0.0",
+      "rendered": true
+    },
+    {
+      "page": "options.html",
+      "runtimeId": "fpdfmflmghknmafmhcgagfjaodbpicpl",
+      "version": "1.0.0",
+      "rendered": true
+    }
+  ],
+  "output": "/Users/martinfan/devv/xblocker/tools/qa/results/qa-0d8adc909b8b-494a6c74"
+}

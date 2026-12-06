@@ -11,7 +11,7 @@ import { createActionButton, createLabeledActionButton, type LabeledActionButton
 import { createIcon } from "./icons";
 import { OPEN_OPTIONS_MESSAGE_TYPE } from "../lib/messaging";
 import { showWhitelistModal } from "./modal";
-import { TWEET_ARTICLE_SELECTOR } from "./x-dom";
+import { closestPostArticle } from "./x-dom";
 import {
   computeRailY,
   exceedsJitter,
@@ -316,7 +316,7 @@ export class ReplyRail {
       return;
     }
 
-    const article = target.closest(TWEET_ARTICLE_SELECTOR);
+    const article = closestPostArticle(target);
     if (article && this.isReplyArticleCached(article)) {
       // A page-level modal the cursor is not inside still owns the page: never
       // expand beneath it. This is the only per-move document-wide query left,
