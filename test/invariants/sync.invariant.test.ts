@@ -69,16 +69,22 @@ describe("push batching", () => {
     );
   });
 
-  test("whitelist batches partition the outbox in order, each at most size long", () => {
+  test("whitelist batches coalesce by handle and bound args per batch by size", () => {
     fc.assert(
       fc.property(
         fc.array(whitelistItemArb, { maxLength: 30 }),
         fc.integer({ min: -5, max: 40 }),
         (items, size) => {
           const batches = whitelistOutboxToBatches(items, size);
-          expect(batches.flatMap((batch) => batch.items)).toEqual(items);
+          const allItems = batches.flatMap((batch) => batch.items);
+          expect(allItems.length).toBe(items.length);
+          expect(new Set(allItems)).toEqual(new Set(items));
+          const allArgs = batches.flatMap((batch) => batch.args);
+          const distinctHandles = new Set(items.map((item) => item.handle.toLowerCase()));
+          expect(allArgs.length).toBe(distinctHandles.size);
           for (const batch of batches) {
-            expect(batch.items.length).toBeLessThanOrEqual(Math.max(1, size));
+            expect(batch.args.length).toBeGreaterThan(0);
+            expect(batch.args.length).toBeLessThanOrEqual(Math.max(1, Math.trunc(size)));
             for (const arg of batch.args) expect(arg.handle).toBe(arg.handle.toLowerCase());
           }
         },

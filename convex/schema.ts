@@ -16,10 +16,12 @@ export default defineSchema({
     blockCount: v.number(), // denormalized rollups for cheap display
     muteCount: v.number(),
     status: v.union(v.literal("active"), v.literal("unblocked")),
+    syncedAt: v.optional(v.number()),
   })
     .index("by_owner_xid", ["owner", "xUserId"])
     .index("by_owner_handle_idUnknown", ["owner", "handle", "idUnknown"])
-    .index("by_owner", ["owner"]),
+    .index("by_owner", ["owner"])
+    .index("by_owner_synced", ["owner", "syncedAt"]),
 
   // MANY action events per account — the "blocked/muted several times" history.
   blockActions: defineTable({
@@ -51,7 +53,9 @@ export default defineSchema({
     status: v.union(v.literal("active"), v.literal("removed")),
     updatedAt: v.number(), // last-write-wins clock
     lastClientActionId: v.optional(v.string()), // idempotency key from the client outbox
+    syncedAt: v.optional(v.number()),
   })
     .index("by_owner_handle", ["owner", "handle"])
-    .index("by_owner", ["owner"]),
+    .index("by_owner", ["owner"])
+    .index("by_owner_synced", ["owner", "syncedAt"]),
 });

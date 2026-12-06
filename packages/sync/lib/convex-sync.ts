@@ -13,15 +13,26 @@
 //   VITE_CONVEX_URL — your deployment URL, e.g. https://your-app-123.convex.cloud
 
 import {
+  decodeCompactBlockedPull,
+  encodeCompactBlockedPush,
   outboxItemToRecordArgs,
   outboxToRecordBatches,
+  type CompactBlockedPullPayload,
+  type CompactBlockedPushPayload,
   type RecordActionArgs,
 } from "../cloud-wire";
-import { whitelistOutboxToBatches, type WhitelistUpsertArgs } from "../whitelist-wire";
+import {
+  decodeCompactWhitelistPull,
+  encodeCompactWhitelistPush,
+  whitelistOutboxToBatches,
+  type CompactWhitelistPullPayload,
+  type CompactWhitelistPushPayload,
+  type WhitelistUpsertArgs,
+} from "../whitelist-wire";
 import type { OutboxItem, RemoteAccount } from "../../storage/blocked-store";
 import type { RemoteWhitelistEntry, WhitelistOutboxItem } from "../../storage/whitelist-store";
 import { isCloudConfigured, readConvexUrl } from "./cloud-config";
-import type { CloudAdapter } from "../sync-engine";
+import type { CloudAdapter, PullDeltaResult } from "../sync-engine";
 
 // The build-time configuration (URL read + configured check) lives in cloud-config,
 // which imports no Convex code — re-exported here so this module's consumers can keep
@@ -83,14 +94,22 @@ const convex = {
     callConvex<null>("mutation", "blocked:recordAction", args),
   recordActions: (args: { actions: RecordActionArgs[] }) =>
     callConvex<null>("mutation", "blocked:recordActions", args),
+  recordActionsCompact: (args: { payload: CompactBlockedPushPayload }) =>
+    callConvex<null>("mutation", "blocked:recordActionsCompact", args),
   listBlockedPage: (args: PaginationArgs) =>
     callConvex<BlockedPage>("query", "blocked:listBlockedPage", args),
+  listBlockedDelta: (args: { since?: number }) =>
+    callConvex<CompactBlockedPullPayload>("query", "blocked:listBlockedDelta", args),
   clearOwner: () => callConvex<boolean>("mutation", "blocked:clearOwner", {}),
   upsertWhitelistEntries: (args: { entries: WhitelistUpsertArgs[] }) =>
     callConvex<null>("mutation", "whitelist:upsertWhitelistEntries", args),
+  upsertWhitelistCompact: (args: { payload: CompactWhitelistPushPayload }) =>
+    callConvex<null>("mutation", "whitelist:upsertWhitelistCompact", args),
   listWhitelist: () => callConvex<RemoteWhitelistEntry[]>("query", "whitelist:listWhitelist", {}),
   listWhitelistPage: (args: PaginationArgs) =>
     callConvex<WhitelistPage>("query", "whitelist:listWhitelistPage", args),
+  listWhitelistDelta: (args: { since?: number }) =>
+    callConvex<CompactWhitelistPullPayload>("query", "whitelist:listWhitelistDelta", args),
 };
 
 /** Accounts per pull page. Convex caps a returned array at 8,192 items. */
@@ -118,8 +137,22 @@ export async function pushOutbox(
   onAccepted?: (actionIds: string[]) => Promise<void>,
 ): Promise<string[]> {
   const synced: string[] = [];
+  let compactUnsupported = false;
   let batchUnsupported = false;
   for (const batch of outboxToRecordBatches(items, PUSH_BATCH_SIZE)) {
+    if (!compactUnsupported) {
+      try {
+        await convex.recordActionsCompact({
+          payload: encodeCompactBlockedPush(batch.args),
+        });
+        await onAccepted?.(batch.actionIds);
+        synced.push(...batch.actionIds);
+        continue;
+      } catch (error) {
+        if (!isMissingFunctionError(error)) throw error;
+        compactUnsupported = true;
+      }
+    }
     if (!batchUnsupported) {
       try {
         await convex.recordActions({ actions: batch.args });
@@ -140,6 +173,9 @@ export async function pushOutbox(
   return synced;
 }
 
+let blockedDeltaUnsupported = false;
+let whitelistDeltaUnsupported = false;
+
 /** Pull all blocked accounts from Convex, one page at a time. */
 export async function pullBlocked(): Promise<RemoteAccount[]> {
   const accounts: RemoteAccount[] = [];
@@ -154,6 +190,19 @@ export async function pullBlocked(): Promise<RemoteAccount[]> {
     }
     cursor = result.continueCursor;
   }
+}
+
+export async function pullBlockedDelta(since?: number): Promise<PullDeltaResult<RemoteAccount>> {
+  if (!blockedDeltaUnsupported) {
+    try {
+      const payload = await convex.listBlockedDelta(since === undefined ? {} : { since });
+      return decodeCompactBlockedPull(payload);
+    } catch (error) {
+      if (!isMissingFunctionError(error)) throw error;
+      blockedDeltaUnsupported = true;
+    }
+  }
+  return { items: await pullBlocked(), cursor: undefined };
 }
 
 /** Delete every cloud row ("delete my cloud data"). Throws when the deployment URL is
@@ -178,6 +227,7 @@ export const convexAdapter = {
   isConfigured: isCloudConfigured,
   push: pushOutbox,
   pull: pullBlocked,
+  pullDelta: pullBlockedDelta,
   clear: clearCloud,
 } satisfies CloudAdapter;
 
@@ -192,7 +242,21 @@ export async function pushWhitelistOutbox(
   onAccepted?: (actionIds: string[]) => Promise<void>,
 ): Promise<string[]> {
   const synced: string[] = [];
+  let compactUnsupported = false;
   for (const batch of whitelistOutboxToBatches(items, PUSH_BATCH_SIZE)) {
+    if (!compactUnsupported) {
+      try {
+        await convex.upsertWhitelistCompact({
+          payload: encodeCompactWhitelistPush(batch.args),
+        });
+        await onAccepted?.(batch.actionIds);
+        synced.push(...batch.actionIds);
+        continue;
+      } catch (error) {
+        if (!isMissingFunctionError(error)) throw error;
+        compactUnsupported = true;
+      }
+    }
     await convex.upsertWhitelistEntries({ entries: batch.args });
     await onAccepted?.(batch.actionIds);
     synced.push(...batch.actionIds);
@@ -228,10 +292,26 @@ export async function pullWhitelist(): Promise<RemoteWhitelistEntry[]> {
   }
 }
 
+export async function pullWhitelistDelta(
+  since?: number,
+): Promise<PullDeltaResult<RemoteWhitelistEntry>> {
+  if (!whitelistDeltaUnsupported) {
+    try {
+      const payload = await convex.listWhitelistDelta(since === undefined ? {} : { since });
+      return decodeCompactWhitelistPull(payload);
+    } catch (error) {
+      if (!isMissingFunctionError(error)) throw error;
+      whitelistDeltaUnsupported = true;
+    }
+  }
+  return { items: await pullWhitelist(), cursor: undefined };
+}
+
 /** The whitelist collection's adapter. No `clear`: "Wipe cloud data" stays
  *  blocklist-only by spec, so the whitelist transport has nothing to wipe. */
 export const whitelistConvexAdapter = {
   isConfigured: isCloudConfigured,
   push: pushWhitelistOutbox,
   pull: pullWhitelist,
+  pullDelta: pullWhitelistDelta,
 } satisfies CloudAdapter<WhitelistOutboxItem, RemoteWhitelistEntry>;

@@ -223,6 +223,14 @@ export function mergeBlockedAccount(
   };
 }
 
+export type OutboxItem = {
+  accountKey: string;
+  xUserId?: string;
+  handle: string;
+  idUnknown: boolean;
+  action: BlockAction;
+};
+
 /** A rolled-up account snapshot from the cloud — the row shape `listBlockedPage` returns and
  *  `mergeRemote` folds back in. (Re-exported as `RemoteAccount` from blocked-store.) */
 export type RemoteAccountSnapshot = {

@@ -2,7 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { applyAccountRollup, sumAccountRollups } from "../packages/storage/blocked-merge";
 import { paginationOptsValidator } from "convex/server";
-
+import { decodeCompactBlockedPush, encodeCompactBlockedPull } from "../packages/sync/cloud-wire";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 
 const kindValidator = v.union(v.literal("block"), v.literal("mute"), v.literal("unblock"));
@@ -81,6 +81,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
       // .first() (not .unique()) so a stray duplicate self-heals instead of wedging sync.
       .first();
 
+  const syncedAt = Date.now();
   let account = await byXid(args.xUserId);
 
   // A handle-only action for a person the cloud already stores by id folds into that
@@ -101,7 +102,11 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
     const aliasRow = await byXid(args.aliasKey);
     if (aliasRow) {
       if (!account) {
-        await ctx.db.patch(aliasRow._id, { xUserId: args.xUserId, idUnknown: false });
+        await ctx.db.patch(aliasRow._id, {
+          xUserId: args.xUserId,
+          idUnknown: false,
+          syncedAt,
+        });
         account = await ctx.db.get(aliasRow._id);
       } else if (aliasRow._id !== account._id) {
         // The SUM operator: two distinct rows for the same person, folded into one.
@@ -112,6 +117,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
           lastActionAt: summed.lastActionAt,
           blockCount: summed.blockCount,
           muteCount: summed.muteCount,
+          syncedAt,
         });
         await ctx.db.delete(aliasRow._id);
         account = await ctx.db.get(account._id);
@@ -139,6 +145,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
       blockCount: rollup.blockCount,
       muteCount: rollup.muteCount,
       status: rollup.status,
+      syncedAt,
     });
   } else {
     await ctx.db.patch(account._id, {
@@ -149,6 +156,7 @@ async function applyRecordAction(ctx: MutationCtx, args: RecordActionArgs): Prom
       blockCount: rollup.blockCount,
       muteCount: rollup.muteCount,
       status: rollup.status,
+      syncedAt,
     });
   }
 
@@ -188,6 +196,22 @@ export const recordActions = mutation({
   },
 });
 
+export const recordActionsCompact = mutation({
+  args: {
+    payload: v.object({
+      b: v.number(),
+      a: v.array(v.array(v.union(v.string(), v.number()))),
+    }),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    for (const action of decodeCompactBlockedPush(args.payload)) {
+      await applyRecordAction(ctx, action);
+    }
+    return null;
+  },
+});
+
 // One page of the owner's blocked accounts, shaped for the local store's mergeRemote.
 // Paged because Convex rejects a returned array over 8,192 items, and a long-running
 // backup passes that: the client walks continueCursor until isDone.
@@ -217,6 +241,46 @@ export const listBlockedPage = query({
       })),
       isDone: result.isDone,
       continueCursor: result.continueCursor,
+    };
+  },
+});
+
+export const listBlockedDelta = query({
+  args: { since: v.optional(v.number()) },
+  returns: v.object({
+    c: v.number(),
+    b: v.number(),
+    r: v.array(v.array(v.union(v.string(), v.number()))),
+  }),
+  handler: async (ctx, args) => {
+    const serverNow = Date.now();
+    const since = args.since;
+    const accounts =
+      since === undefined
+        ? await ctx.db
+            .query("blockedAccounts")
+            .withIndex("by_owner", (q) => q.eq("owner", OWNER))
+            .collect()
+        : await ctx.db
+            .query("blockedAccounts")
+            .withIndex("by_owner_synced", (q) => q.eq("owner", OWNER).gte("syncedAt", since))
+            .collect();
+
+    const rows = accounts.map((account) => ({
+      xUserId: account.xUserId,
+      handle: account.handle,
+      idUnknown: account.idUnknown,
+      firstActionAt: account.firstActionAt,
+      lastActionAt: account.lastActionAt,
+      blockCount: account.blockCount,
+      muteCount: account.muteCount,
+      status: account.status,
+    }));
+    const compact = encodeCompactBlockedPull(rows, serverNow);
+    return {
+      c: compact.c,
+      b: compact.b,
+      r: compact.r.map((row) => [...row]),
     };
   },
 });
