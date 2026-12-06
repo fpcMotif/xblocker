@@ -106,7 +106,7 @@ g.MutationObserver = class TrackedMutationObserver extends BaseMutationObserver 
     activeObservers.add(this);
   }
 
-  disconnect(): void {
+  override disconnect(): void {
     super.disconnect();
     activeObservers.delete(this);
   }
@@ -127,13 +127,20 @@ export class FakeChromeStorageArea {
   /** Keys whose reads always fail (callback gets nothing) until cleared — for tests
    *  that need a specific key's read to fail while others keep working. */
   failGetKeys = new Set<string>();
+  /** Whole-area reads (`get(null)`, how the outboxes read their per-item keys) always
+   *  fail until cleared, while single-key reads keep working. */
+  failWholeAreaReads = false;
   private mode: DispatchMode = "sync";
   private pending: Array<() => void> = [];
 
   get(keys: StorageGetKeys, callback: StorageGetCallback): void {
     this.getCalls.push(keys);
     this.dispatch(() => {
-      if (this.failNextGet || (typeof keys === "string" && this.failGetKeys.has(keys))) {
+      if (
+        this.failNextGet ||
+        (typeof keys === "string" && this.failGetKeys.has(keys)) ||
+        (keys === null && this.failWholeAreaReads)
+      ) {
         this.failNextGet = false;
         // Real chrome invokes the callback with no items and sets
         // chrome.runtime.lastError. The extension never reads lastError, so the
@@ -207,6 +214,7 @@ export class FakeChromeStorageArea {
     this.failNextGet = false;
     this.failNextSet = false;
     this.failGetKeys.clear();
+    this.failWholeAreaReads = false;
     this.mode = "sync";
     this.pending = [];
   }
@@ -268,7 +276,20 @@ export function setWindowLocation(href: string): void {
     writable: true,
   });
   g.location = fakeLocation;
+  for (const listener of navigationListeners) {
+    listener();
+  }
 }
+
+const navigationListeners = new Set<() => void>();
+g.navigation = {
+  addEventListener: (type: string, listener: () => void) => {
+    if (type === "currententrychange") navigationListeners.add(listener);
+  },
+  removeEventListener: (_type: string, listener: () => void) => {
+    navigationListeners.delete(listener);
+  },
+};
 
 /** Override document.cookie with a fixed cookie string. */
 export function setDocumentCookie(value: string): void {
@@ -285,6 +306,7 @@ export function resetTestEnvironment(): void {
     observer.disconnect();
   }
   activeObservers.clear();
+  navigationListeners.clear();
 
   const doc = happyDocument;
   doc.body.innerHTML = "";

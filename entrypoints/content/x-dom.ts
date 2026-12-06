@@ -21,6 +21,7 @@ export const CONFIRMATION_SHEET_CONFIRM_SELECTOR = '[data-testid="confirmationSh
 // substring + case-insensitive against aria-label and text content.
 const BLOCK_LABELS = ["block", "封鎖", "封锁", "屏蔽"];
 const MUTE_LABELS = ["mute", "靜音", "静音"];
+const UNDO_PREFIXES = ["un", "解除", "取消"];
 
 /** Classify a native ••• menu click as a block/mute intent (or neither), by the
  *  locale-stable menu-item testids first, then the localized visible label. */
@@ -35,7 +36,12 @@ export function intentFromClick(target: Element): DirectActionType | null {
   if (!item) {
     return null;
   }
-  const label = `${item.getAttribute("aria-label") ?? ""} ${item.textContent ?? ""}`.toLowerCase();
+  const label = `${item.getAttribute("aria-label") ?? ""} ${item.textContent ?? ""}`
+    .trim()
+    .toLowerCase();
+  if (UNDO_PREFIXES.some((prefix) => label.startsWith(prefix))) {
+    return null;
+  }
   if (BLOCK_LABELS.some((term) => label.includes(term))) {
     return "block";
   }

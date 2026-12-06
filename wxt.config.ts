@@ -16,6 +16,7 @@ const HTML_ENTRYPOINT_TYPES: Record<string, true> = {
 };
 
 export default defineConfig({
+  vite: () => ({ define: { "globalThis.__XB_TEST__": "false" } }),
   hooks: {
     "vite:build:extendConfig"(entrypoints, viteConfig) {
       if (entrypoints.some((e) => HTML_ENTRYPOINT_TYPES[e.type])) {
@@ -49,7 +50,7 @@ export default defineConfig({
     name: "X Blocker",
     description: "Analyzes and filters content on X.com based on configured topics",
     version: "1.0.0",
-    permissions: ["storage", "alarms"],
+    permissions: ["storage", "unlimitedStorage", "alarms"],
     host_permissions: [
       "https://x.com/*",
       "https://api.x.com/*",

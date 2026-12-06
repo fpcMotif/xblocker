@@ -266,4 +266,97 @@ describe("createVirtualList", () => {
     container.dispatchEvent(new Event("scroll"));
     expect(document.activeElement).toBe(document.body);
   });
+
+  test("OV-11 scroll event with unchanged window skips renderRow", () => {
+    const container = makeContainer();
+    let renderCalls = 0;
+    const list = createVirtualList<string>({
+      container,
+      rowHeight: 40,
+      overscan: 4,
+      renderRow: (item) => {
+        renderCalls++;
+        const row = document.createElement("div");
+        row.textContent = item;
+        return row;
+      },
+      getViewportHeight: () => 400,
+    });
+
+    list.setItems(Array.from({ length: 200 }, (_, i) => `row-${i}`));
+    const afterSet = renderCalls;
+
+    container.dispatchEvent(new Event("scroll"));
+    expect(renderCalls).toBe(afterSet);
+  });
+
+  test("OV-12 scroll event moving past overscan renders the new window", () => {
+    const container = makeContainer();
+    let renderCalls = 0;
+    const list = createVirtualList<string>({
+      container,
+      rowHeight: 40,
+      overscan: 4,
+      renderRow: (item) => {
+        renderCalls++;
+        const row = document.createElement("div");
+        row.textContent = item;
+        return row;
+      },
+      getViewportHeight: () => 400,
+    });
+
+    list.setItems(Array.from({ length: 200 }, (_, i) => `row-${i}`));
+    const afterSet = renderCalls;
+
+    container.scrollTop = 40 * 20;
+    container.dispatchEvent(new Event("scroll"));
+    expect(renderCalls).toBeGreaterThan(afterSet);
+    expect(renderedIndices(container)[0]).toBe(16);
+  });
+
+  test("OV-13 direct render() still re-renders even when the window is unchanged", () => {
+    const container = makeContainer();
+    let renderCalls = 0;
+    const list = createVirtualList<string>({
+      container,
+      rowHeight: 40,
+      renderRow: (item) => {
+        renderCalls++;
+        const row = document.createElement("div");
+        row.textContent = item;
+        return row;
+      },
+      getViewportHeight: () => 400,
+    });
+
+    list.setItems(["a", "b", "c"]);
+    const afterSet = renderCalls;
+
+    list.render();
+    expect(renderCalls).toBe(afterSet + 3);
+  });
+
+  test("OV-14 setItems() with the same array still re-renders", () => {
+    const container = makeContainer();
+    let renderCalls = 0;
+    const list = createVirtualList<string>({
+      container,
+      rowHeight: 40,
+      renderRow: (item) => {
+        renderCalls++;
+        const row = document.createElement("div");
+        row.textContent = item;
+        return row;
+      },
+      getViewportHeight: () => 400,
+    });
+
+    const items = ["a", "b", "c"];
+    list.setItems(items);
+    const afterFirst = renderCalls;
+
+    list.setItems(items);
+    expect(renderCalls).toBe(afterFirst + 3);
+  });
 });

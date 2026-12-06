@@ -186,13 +186,13 @@ function initializeXBlocker(): void {
   checkPageAndAddButton();
 
   let lastUrl = location.href;
-  new MutationObserver(() => {
+  navigation.addEventListener("currententrychange", () => {
     const url = location.href;
     if (url !== lastUrl) {
       lastUrl = url;
       checkPageAndAddButton();
     }
-  }).observe(document, { subtree: true, childList: true });
+  });
 }
 
 function runContentScript(): void {

@@ -36,7 +36,7 @@ import {
  */
 export type CloudAdapter<Item = OutboxItem, Remote = RemoteAccount> = {
   isConfigured(): boolean;
-  push(items: Item[]): Promise<string[]>;
+  push(items: Item[], onAccepted?: (actionIds: string[]) => Promise<void>): Promise<string[]>;
   pull(): Promise<Remote[]>;
   clear?(): Promise<void>;
 };
@@ -106,6 +106,35 @@ export const SYNCED_COLLECTIONS: readonly AnySyncedCollection[] = [
   whitelistCollection,
 ];
 
+/** Web Lock name shared by every extension context that talks to the cloud. */
+export const CLOUD_SYNC_LOCK = "xblocker-cloud-sync";
+
+let localCloudLockChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Run `task` while holding the cross-context cloud lock. The popup, each options-pane
+ * mount and the background worker each own a separate cloud session, so a per-session
+ * guard cannot stop a wipe from racing another context's in-flight push. Web Locks are
+ * shared by every same-origin extension context, including the service worker. A
+ * runtime without them (the unit tests) falls back to one in-process chain.
+ */
+export function withCloudSyncLock<T>(task: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  if (locks && typeof locks.request === "function") {
+    return locks.request(CLOUD_SYNC_LOCK, task);
+  }
+  const run = localCloudLockChain.then(task);
+  localCloudLockChain = run.catch(() => undefined);
+  return run;
+}
+
+/** Whether cloud backup is still on, re-read under the lock: a wipe or the toggle may
+ *  have turned it off while this sync waited. Only an explicit `false` counts as off,
+ *  because callers that pass `enabled` have already checked the flag. */
+export async function isCloudBackupStillOn(): Promise<boolean> {
+  return (await storageGet<boolean>(CLOUD_BACKUP_KEY)) !== false;
+}
+
 /** A pull refreshes remote state even with nothing to push; how old the last sync may
  *  be before an auto-sync considers the local view stale. */
 export const SYNC_STALE_MS = 15 * 60 * 1000;
@@ -113,8 +142,7 @@ export const SYNC_STALE_MS = 15 * 60 * 1000;
 export type SyncMeta = { lastSyncAt?: number };
 
 export type SyncOutcome =
-  | { status: "unconfigured" }
-  | { status: "synced"; pushed: number; pulled: number; at: number };
+  { status: "unconfigured" } | { status: "synced"; pushed: number; pulled: number; at: number };
 
 function isSyncMeta(value: unknown): value is SyncMeta {
   return typeof value === "object" && value !== null;
@@ -140,10 +168,11 @@ export function shouldAutoSync(
   pendingCount: number,
   meta: SyncMeta,
   now: number,
+  staleMs: number = SYNC_STALE_MS,
 ): boolean {
   if (!enabled) return false;
   if (pendingCount > 0) return true;
-  return typeof meta.lastSyncAt !== "number" || now - meta.lastSyncAt > SYNC_STALE_MS;
+  return typeof meta.lastSyncAt !== "number" || now - meta.lastSyncAt > staleMs;
 }
 
 /** Push a collection's pending outbox changes, pull + merge its remote rows, stamp its
@@ -168,7 +197,9 @@ export async function runCloudSync<Item, Remote>(
   // markSynced then drains — reading .length after that would under-report.
   const pendingCount = pending.length;
   if (pendingCount > 0) {
-    const synced = await adapter.push(pending);
+    const synced = await adapter.push(pending, (actionIds) =>
+      collection.store.markSynced(actionIds),
+    );
     await collection.store.markSynced(synced);
   }
   const remote = await adapter.pull();
@@ -196,12 +227,13 @@ export async function runAutoCloudSync<Item, Remote>(
   now: () => number = Date.now,
   loadAdapter: () => Promise<CloudAdapter<Item, Remote>> = collection.loadAdapter,
   onWillSync?: () => void,
+  staleMs?: number,
 ): Promise<SyncOutcome | { status: "skipped" }> {
   const [pending, meta] = await Promise.all([
     collection.store.pending(),
     getSyncMeta(collection.metaKey),
   ]);
-  if (!shouldAutoSync(enabled, pending.length, meta, now())) {
+  if (!shouldAutoSync(enabled, pending.length, meta, now(), staleMs)) {
     return { status: "skipped" };
   }
   onWillSync?.();
@@ -247,6 +279,7 @@ export async function runAutoCloudSyncAll(
   now: () => number = Date.now,
   loadAdapter?: AnyAdapterLoader,
   onWillSync?: () => void,
+  staleMs?: number,
 ): Promise<SyncOutcome | { status: "skipped" }> {
   const nowValue = now();
   const due = await Promise.all(
@@ -255,7 +288,7 @@ export async function runAutoCloudSyncAll(
         collection.store.pending(),
         getSyncMeta(collection.metaKey),
       ]);
-      return shouldAutoSync(enabled, pending.length, meta, nowValue);
+      return shouldAutoSync(enabled, pending.length, meta, nowValue, staleMs);
     }),
   );
   if (!due.some(Boolean)) {

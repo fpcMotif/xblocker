@@ -11,7 +11,6 @@ import {
   readSettings,
   type Settings,
 } from "../../../packages/storage/settings";
-import { watchStorage } from "../storage-watch";
 
 type BooleanSettingKey =
   | "protectWhitelist"
@@ -72,7 +71,7 @@ export async function renderGeneralPane(container: HTMLElement): Promise<PaneHan
     [
       "autoBlockSpam",
       "Auto-block spam replies (Bot Sentry)",
-      "Off by default. Scans replies for known spam/bot patterns (escort & follow-bait lexicons) and blocks a match automatically — a hard-to-reverse, site-wide action, so review the log after enabling.",
+      "Off by default. Blocks replies that match known spam and bot patterns. A block is hard to reverse, so review the blocked log after you turn this on.",
     ],
   ];
 
@@ -160,29 +159,25 @@ export async function renderGeneralPane(container: HTMLElement): Promise<PaneHan
   // Live-sync FROM storage: a popup edit made while this pane is mounted should be
   // reflected here without requiring a re-navigate. Writes this pane itself makes land
   // back here as a no-op re-render of the same values.
-  const unsubscribe = watchStorage((changes, areaName) => {
-    if (areaName !== "local") return;
+  const onSettingsChange = (
+    changes: Record<string, chrome.storage.StorageChange>,
+    areaName: string,
+  ) => {
     const change = changes[SETTINGS_KEY];
-    if (!change) return;
-    const next = normalizeSettings(change.newValue);
-    settings.protectWhitelist = next.protectWhitelist;
-    settings.protectThreadAuthor = next.protectThreadAuthor;
-    settings.protectResearchLinks = next.protectResearchLinks;
-    settings.confirmDestructiveActions = next.confirmDestructiveActions;
-    settings.keyboardMode = next.keyboardMode;
-    settings.maxReplies = next.maxReplies;
-    settings.autoBlockSpam = next.autoBlockSpam;
+    if (areaName !== "local" || !change) return;
+    Object.assign(settings, normalizeSettings(change.newValue));
     for (const [key] of rows) {
       const input = switchInputs[key];
       if (input) input.checked = settings[key];
     }
     slider.value = String(settings.maxReplies);
     numberInput.value = String(settings.maxReplies);
-  });
+  };
+  chrome.storage.onChanged?.addListener(onSettingsChange);
 
   return {
     destroy() {
-      unsubscribe();
+      chrome.storage.onChanged?.removeListener(onSettingsChange);
     },
   };
 }

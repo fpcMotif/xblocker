@@ -60,20 +60,28 @@ export type WhitelistUpsertInput = {
  * The "last-write-wins" operator for the cloud row: fold one upsert into the existing
  * row, returning the new row — or undefined when the upsert must not be applied:
  *
- *   - replay: the row's `lastClientActionId` already IS this action (a retried push
- *     re-applying itself), or
+ *   - replay: the row's `lastClientActionId` already IS this action, or
  *   - stale: the row carries a NEWER `updatedAt` than the incoming change (another
- *     device decided this handle later; that decision wins).
+ *     device decided this handle later; that decision wins), or
+ *   - not greater on a tie: with equal `updatedAt`, the higher `clientActionId` wins, and
+ *     an equal one is a replay of the row's own writer.
  *
- * A tie on `updatedAt` applies the incoming change (>=), so two devices that disagree
- * inside the same millisecond still converge on whichever push lands last.
+ * Ordering by the (updatedAt, clientActionId) pair makes the fold a total order, so any
+ * arrival order and any number of retried pushes converge on the same row (issue #72).
  */
 export function applyWhitelistUpsert(
   existing: WhitelistEntryRollup | undefined,
   input: WhitelistUpsertInput,
 ): WhitelistEntryRollup | undefined {
-  if (existing?.lastClientActionId === input.clientActionId) return undefined;
-  if (existing && input.updatedAt < existing.updatedAt) return undefined;
+  if (
+    existing &&
+    (input.clientActionId === existing.lastClientActionId ||
+      input.updatedAt < existing.updatedAt ||
+      (input.updatedAt === existing.updatedAt &&
+        input.clientActionId < (existing.lastClientActionId ?? "")))
+  ) {
+    return undefined;
+  }
   return {
     handle: input.handle,
     status: input.status,
