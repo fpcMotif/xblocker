@@ -663,7 +663,7 @@ describe("ReplyRail state machine", () => {
     }
   });
 
-  test("RS-22 scroll clamps synchronously when requestAnimationFrame is unavailable", () => {
+  test("RS-22c scroll clamps synchronously when requestAnimationFrame is unavailable", () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- unset window.requestAnimationFrame at runtime, which the DOM typings don't allow.
     const globals = window as unknown as Record<string, unknown>;
     const originalRaf = window.requestAnimationFrame;
@@ -684,7 +684,7 @@ describe("ReplyRail state machine", () => {
     }
   });
 
-  test("RS-23 scroll coalesces to one clamp per frame; a frame landing after collapse is inert", () => {
+  test("RS-23b scroll coalesces to one clamp per frame; a frame landing after collapse is inert", () => {
     const callbacks: FrameRequestCallback[] = [];
     const cancelled: number[] = [];
     const originalRaf = window.requestAnimationFrame;

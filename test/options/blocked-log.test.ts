@@ -450,7 +450,7 @@ describe("Blocked log pane", () => {
     expect(() => handle.destroy()).not.toThrow();
   });
 
-  test("OBL-21 search matches mixed-case handles case-insensitively while export preserves original casing", async () => {
+  test("OBL-21b search matches mixed-case handles case-insensitively while export preserves original casing", async () => {
     storageFake.data[accountItemKey("1")] = mkAccount({
       key: "1",
       handle: "MixedCase",

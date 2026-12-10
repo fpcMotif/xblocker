@@ -1,8 +1,22 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { clearCloud, pullBlocked, pullWhitelist } from "../lib/convex-sync";
+import { blockedCollection, whitelistCollection } from "../sync-engine";
 import type { RemoteAccount } from "../../storage/blocked-store";
 import type { RemoteWhitelistEntry } from "../../storage/whitelist-store";
+
+async function pullBlocked(): Promise<RemoteAccount[]> {
+  return (await blockedCollection.loadAdapter()).pull();
+}
+
+async function pullWhitelist(): Promise<RemoteWhitelistEntry[]> {
+  return (await whitelistCollection.loadAdapter()).pull();
+}
+
+async function clearCloud(): Promise<void> {
+  const adapter = await blockedCollection.loadAdapter();
+  if (!adapter.clear) throw new Error("blocked adapter missing clear()");
+  await adapter.clear();
+}
 
 type SentRequest = { url: string; method: string; contentType: string | null; body: unknown };
 

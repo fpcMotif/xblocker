@@ -87,6 +87,65 @@ module.exports = {
       from: { path: `^${R}/storage/`, pathNot: `^${R}/storage/tests/` },
       to: { path: `^${R}/sync/` },
     },
+    {
+      name: "convex-pure-imports-only",
+      comment:
+        "Convex server functions run in an isolated serverless runtime and may only import convex/*, convex/_generated/*, the convex SDK, and pure merge/wire modules — never entrypoints/, packages/crx/, stateful storage, or sync orchestration (ADR-0002, ADR-0005, convex/README.md).",
+      severity: "error",
+      from: { path: "^convex/" },
+      to: {
+        path: ".*",
+        pathNot:
+          "^(convex/|node_modules/convex(/|$)|packages/(storage/(blocked|whitelist)-merge|sync/(cloud|whitelist)-wire)(\\.ts)?$)",
+      },
+    },
+    {
+      name: "extension-never-imports-convex-dir",
+      comment:
+        "Extension code (entrypoints/ and packages/) must never import server code under convex/ (ADR-0002).",
+      severity: "error",
+      from: { path: "^(entrypoints|packages)/" },
+      to: { path: "^convex/" },
+    },
+    {
+      name: "convex-sdk-confined-to-convex-sync",
+      comment:
+        "Convex SDK imports (convex / convex/*) are confined to packages/sync/lib/convex-sync.ts and sync tests so unconfigured builds never bundle Convex (ADR-0003, summe_arch.md).",
+      severity: "error",
+      from: {
+        path: "^(entrypoints|packages)/",
+        pathNot: "^packages/sync/(lib/convex-sync\\.ts|tests/)",
+      },
+      to: { path: "^node_modules/convex(/|$)" },
+    },
+    {
+      name: "cloud-config-zero-imports",
+      comment:
+        "cloud-config.ts must have zero imports so mount-time configured probes stay chunk-free and env-only (ADR-0003, summe_arch.md).",
+      severity: "error",
+      from: { path: "^packages/sync/lib/cloud-config\\.ts$" },
+      to: { path: ".*" },
+    },
+    {
+      name: "no-stylex-in-content-or-background",
+      comment:
+        "StyleX compiles only for HTML entrypoints (options, popup); content scripts and the background service worker must never import @stylexjs/stylex or *.stylex.ts modules (SPEC.md).",
+      severity: "error",
+      from: { path: "^entrypoints/(content/|background\\.ts$)" },
+      to: { path: "(^node_modules/@stylexjs/stylex(/|$)|\\.stylex(\\.ts)?$)" },
+    },
+    {
+      name: "pure-wire-and-merge-modules",
+      comment:
+        "Pure merge and wire-codec modules shared with Convex must never import entrypoints/, stateful storage, sync orchestration, or the Convex SDK (ADR-0002, ADR-0003, ADR-0005).",
+      severity: "error",
+      from: {
+        path: `^${R}/(storage/(blocked|whitelist)-merge|sync/(cloud|whitelist)-wire)\\.ts$`,
+      },
+      to: {
+        path: `^(entrypoints/|${R}/crx/|${R}/storage/(chrome-storage|blocked-store|whitelist-store|action-queue|settings)(\\.ts)?$|${R}/sync/(sync-engine|cloud-session|background-sync|lib/)|node_modules/convex(/|$))`,
+      },
+    },
   ],
   options: {
     doNotFollow: { path: "node_modules" },

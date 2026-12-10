@@ -969,7 +969,7 @@ describe("cloud round-trip parity", () => {
     expect(storageFake.data[xidAliasKey("99")]).toBe("first_alias");
   });
 
-  test("BS-40 mergeRemote folds the first matching idUnknown account by handle", async () => {
+  test("BS-40b mergeRemote folds the first matching idUnknown account by handle", async () => {
     const store = createBlockedStore();
     storageFake.data[accountItemKey("first_unknown")] = mkAccount({
       key: "first_unknown",
@@ -1013,7 +1013,7 @@ describe("cloud round-trip parity", () => {
     expect(storageFake.data[xidAliasKey("777")]).toBe("first_unknown");
   });
 
-  test("BS-41 mergeRemote finds an account inserted earlier in the same pull", async () => {
+  test("BS-41b mergeRemote finds an account inserted earlier in the same pull", async () => {
     const store = createBlockedStore();
     await store.mergeRemote([
       {
@@ -1045,7 +1045,7 @@ describe("cloud round-trip parity", () => {
     expect(list[0]?.muteCount).toBe(1);
   });
 
-  test("BS-42 mergeRemote indexes a newly inserted idUnknown row for later rows in the same pull", async () => {
+  test("BS-42b mergeRemote indexes a newly inserted idUnknown row for later rows in the same pull", async () => {
     const store = createBlockedStore();
     await store.mergeRemote([
       {
@@ -1274,7 +1274,7 @@ describe("cloud round-trip parity", () => {
 });
 
 describe("BlockedStore serialized mutations (XB-BUG-08 family)", () => {
-  test("BS-33 serializes concurrent record() calls so no account or outbox entry is lost", async () => {
+  test("BS-33b serializes concurrent record() calls so no account or outbox entry is lost", async () => {
     // Mutations run through a single promise chain: the second record does not
     // read until the first write lands, so last-write-wins clobbering is gone.
     const store = createBlockedStore();
@@ -1323,7 +1323,7 @@ describe("BlockedStore serialized mutations (XB-BUG-08 family)", () => {
     }
   });
 
-  test("BS-34 a failed mutation does not wedge the chain for later mutations", async () => {
+  test("BS-34b a failed mutation does not wedge the chain for later mutations", async () => {
     // Both mutations are enqueued before either settles, so the recovering one
     // only runs if the chain advances PAST the rejected one. This pins the
     // `mutationChain = run.catch(...)` recovery: with a plain `mutationChain = run`
@@ -1358,7 +1358,7 @@ describe("BlockedStore serialized mutations (XB-BUG-08 family)", () => {
     expect(storageFake.data[accountItemKey("1")]).toBeUndefined();
   });
 
-  test("BS-35 serializes a record() against a concurrent mergeRemote() with no lost update", async () => {
+  test("BS-35b serializes a record() against a concurrent mergeRemote() with no lost update", async () => {
     // The real production race is cross-method: the content script's record() and
     // the popup sync's mergeRemote() both read-modify-write blockedAccounts. If
     // either wrapper is dropped they read the same empty map and the second write

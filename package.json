@@ -29,7 +29,7 @@
     "typecheck": "bun check --no-script && bun check --no-script -p convex",
     "lint": "bun lint --max-warnings 0",
     "lint:fix": "bun lint --fix",
-    "lint:boundaries": "depcruise entrypoints packages convex",
+    "lint:boundaries": "bun run scripts/check-boundaries.ts",
     "format": "bun fmt package.json tsconfig.json wxt.config.ts bts.jsonc bunfig.toml README.md \"entrypoints/**/*.ts\" \"test/**/*.ts\" \"packages/**/*.ts\" \"scripts/**/*.ts\"",
     "format:check": "bun fmt --check package.json tsconfig.json wxt.config.ts bts.jsonc bunfig.toml README.md \"entrypoints/**/*.ts\" \"test/**/*.ts\" \"packages/**/*.ts\" \"scripts/**/*.ts\"",
     "check": "bun run typecheck && bun run lint && bun run lint:boundaries && bun run format:check && bun run design:contrast && bun test && bun run build",

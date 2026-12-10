@@ -114,5 +114,5 @@ Packed ${basename(crxPath)} (${(packed.crx.length / 1024).toFixed(1)} KB)
 Dragging an off-store .crx onto chrome://extensions is blocked on Windows and can fail
 elsewhere with CRX_REQUIRED_PROOF_MISSING. The routes that always work: load
 .output/chrome-mv3 unpacked, or allow the ID above by enterprise policy pointing at
-${basename(xmlPath)}. See docs/offline-crx.md.
+${basename(xmlPath)}. See README.md.
 `);
