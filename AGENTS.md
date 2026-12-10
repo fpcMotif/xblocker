@@ -1,19 +1,7 @@
 # AGENTS.md
 
-## Agent skills
-
-### Issue tracker
-
-Issues and PRDs are tracked in GitHub Issues for `fpcMotif/xblocker`. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Use the default Matt Pocock skills triage label vocabulary. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-This is a single-context repo: root `GLOSSARY.md` plus `docs/adr/` when needed. See `docs/agents/domain.md`.
-
-### Package conventions
-
-Packages are deep modules — import only a package's root entry points, never its subfolder internals; see [packages/README.md](./packages/README.md) before adding or importing one.
+- Gate: `bun run check` (typecheck, lint, boundaries, format, APCA contrast, 100% test coverage, WXT build).
+- Surfaces: Reply Rail (bulk) and Cursor Console (single reply) coexist on x.com tweet pages.
+- Naming: use `Whitelist` (never `allowlist` / `safelist`).
+- UI voice: concise verb + object labels, short declaratives, no exclamation marks or dead buttons; routine destructive actions use inline `Confirm?` when `confirmDestructiveActions` is on.
+- Unverified in CI: live x.com endpoints and Convex (single-owner, no auth).

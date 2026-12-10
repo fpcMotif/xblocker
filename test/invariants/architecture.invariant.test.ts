@@ -492,4 +492,94 @@ describe("Calm Control copy discipline", () => {
       expect(strippedHtml, `${relPath} contains '!' in HTML content`).not.toContain("!");
     }
   });
+
+  test("UI strings under entrypoints/ use exact 'Confirm?' labels and consistent negation style per file", () => {
+    const tsFiles = collectFiles("entrypoints", (_rel, name) => name.endsWith(".ts"));
+    const contractionPairs: Array<[RegExp, RegExp, string]> = [
+      [/\bcouldn['’]t\b/i, /\bcould not\b/i, "couldn't vs could not"],
+      [/\bcan['’]t\b/i, /\bcannot\b/i, "can't vs cannot"],
+      [/\bwon['’]t\b/i, /\bwill not\b/i, "won't vs will not"],
+      [/\bdidn['’]t\b/i, /\bdid not\b/i, "didn't vs did not"],
+    ];
+
+    for (const relPath of tsFiles) {
+      const js = stripTsComments(readRepoFile(relPath));
+      const literals = extractStringAndTemplateLiterals(js);
+      for (const literal of literals) {
+        expect(
+          literal,
+          `${relPath} must use concise 'Confirm?' rather than multi-word confirmation label: ${JSON.stringify(literal)}`,
+        ).not.toMatch(/^Confirm\s+[A-Za-z]+\?$/);
+      }
+
+      const combinedUiText = literals.join("\n");
+      for (const [contractedRe, expandedRe, pairLabel] of contractionPairs) {
+        const hasContracted = contractedRe.test(combinedUiText);
+        const hasExpanded = expandedRe.test(combinedUiText);
+        expect(
+          hasContracted && hasExpanded,
+          `${relPath} mixes contracted and uncontracted phrasing (${pairLabel})`,
+        ).toBe(false);
+      }
+    }
+  });
+});
+
+describe("Production bundle and test hygiene invariants", () => {
+  test("production source files contain no un-gated test reset globals, *ForTest exports, or style-anchor hacks", () => {
+    const prodFiles = [
+      ...collectFiles("entrypoints", (_rel, name) => name.endsWith(".ts")),
+      ...collectFiles("packages", (rel, name) => name.endsWith(".ts") && !rel.includes("/tests/")),
+      ...collectFiles("convex", (_rel, name) => name.endsWith(".ts")),
+    ];
+
+    for (const relPath of prodFiles) {
+      const raw = readRepoFile(relPath);
+      const js = stripTsComments(raw);
+      expect(
+        raw,
+        `${relPath} must not introduce ForTest/TestReset helpers or __xbTestReset globals`,
+      ).not.toMatch(
+        /\b(?:\w+ForTest\w*|__xb\w*TestReset\w*|__xblockerReset\w*|__xbRegisterTestReset\w*)\b/,
+      );
+
+      if (relPath !== "entrypoints/content/index.ts") {
+        expect(
+          js,
+          `${relPath} must not reference __xblockerTestHooks outside content/index.ts`,
+        ).not.toContain("__xblockerTestHooks");
+      }
+      if (relPath !== "entrypoints/content/styles.ts") {
+        expect(
+          js,
+          `${relPath} must not couple state lifecycle to xblocker-styles DOM element`,
+        ).not.toContain("xblocker-styles");
+      }
+    }
+  });
+
+  test("test IDs (e.g. OBL-22, BS-33, RS-22) are unique within every test file", () => {
+    const testFiles = [
+      ...collectFiles("test", (_rel, name) => name.endsWith(".test.ts")),
+      ...collectFiles(
+        "packages",
+        (rel, name) => rel.includes("/tests/") && name.endsWith(".test.ts"),
+      ),
+    ];
+
+    expect(testFiles.length).toBeGreaterThan(20);
+    for (const relPath of testFiles) {
+      const src = readRepoFile(relPath);
+      const seen = new Map<string, number>();
+      for (const match of src.matchAll(/\b(?:test|it)\s*\(\s*["'`]([A-Z]{2,5}-\d+[a-z]?)\b/g)) {
+        const id = match[1];
+        if (!id) continue;
+        seen.set(id, (seen.get(id) ?? 0) + 1);
+      }
+      const duplicates = Array.from(seen.entries())
+        .filter(([, count]) => count > 1)
+        .map(([id, count]) => `${id} (${count}x)`);
+      expect(duplicates, `${relPath} has duplicate test IDs: ${duplicates.join(", ")}`).toEqual([]);
+    }
+  });
 });

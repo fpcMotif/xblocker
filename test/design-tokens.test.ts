@@ -581,4 +581,27 @@ describe("Calm Control design token & style invariants", () => {
 
     expect(weightCount).toBeGreaterThan(0);
   });
+
+  test("DT-11 options/popup stylesheets avoid global [hidden] or row-button overrides and panes use StyleX over inline layout styles", async () => {
+    const optionsCss = stripCssComments(getInjectedOptionsCss());
+    const popupCss = stripCssComments(await renderPopupStyles());
+
+    for (const [label, css] of [
+      ["options/styles.ts", optionsCss],
+      ["popup/main.ts", popupCss],
+    ] as const) {
+      expect(css, `${label} must not inject global [hidden] display overrides`).not.toMatch(
+        /\[\s*hidden\s*\]/,
+      );
+      expect(css, `${label} must not inject global .xb-opt-row-btn button styling`).not.toContain(
+        ".xb-opt-row-btn",
+      );
+    }
+
+    const blockedLogSrc = stripTsComments(readRepoFile("entrypoints/options/panes/blocked-log.ts"));
+    expect(
+      blockedLogSrc,
+      "entrypoints/options/panes/blocked-log.ts must declare sizing/spacing in StyleX instead of inline .style.minWidth/margin/padding",
+    ).not.toMatch(/\.style\.(minWidth|margin\w*|padding\w*)\s*=/);
+  });
 });

@@ -333,7 +333,7 @@ describe("runCloudSync", () => {
     expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 12345, pullCursor: 1500 });
   });
 
-  test("SE-10 subsequent sync passes stored pullCursor to pullDelta and updates it", async () => {
+  test("SE-10b subsequent sync passes stored pullCursor to pullDelta and updates it", async () => {
     storageFake.data[SYNC_META_KEY] = { lastSyncAt: 1000, pullCursor: 1500 };
     const remoteRow: RemoteAccount = {
       xUserId: "3",
@@ -363,7 +363,7 @@ describe("runCloudSync", () => {
     expect(storageFake.data[SYNC_META_KEY]).toEqual({ lastSyncAt: 2000, pullCursor: 2500 });
   });
 
-  test("SE-11 empty delta response calls mergeRemote([]), updates lastSyncAt and pullCursor, and returns zero pulled", async () => {
+  test("SE-11b empty delta response calls mergeRemote([]), updates lastSyncAt and pullCursor, and returns zero pulled", async () => {
     storageFake.data[SYNC_META_KEY] = { lastSyncAt: 1000, pullCursor: 1500 };
     const mergedBatches: RemoteAccount[][] = [];
     const spiedCollection: SyncedCollection<OutboxItem, RemoteAccount> = {
