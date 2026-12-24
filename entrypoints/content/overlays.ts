@@ -1,7 +1,19 @@
 import { Command, Component, Mount, Subscription, UiSchema } from "@effect/ui";
 import { BrowserHost, Html } from "@effect/ui/html";
 import { Button, Dialog, Field, Input, ToastProvider } from "@effect/ui-kit";
-import { Context, Duration, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect";
+import {
+  Array,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Queue,
+  Schema,
+  Scope,
+  Stream,
+} from "effect";
 
 import { normalizeUsername } from "../../packages/storage/settings";
 import { StorageService } from "../lib/storage-service";
@@ -211,12 +223,12 @@ export const ToastHost = Html.component({
 
 export const WhitelistDialogMessage = UiSchema.TaggedEnum({
   OpenedFrame: {},
-  InputChanged: { value: Schema.String },
-  SubmitRequested: {},
-  SubmitCompleted: { result: Schema.Literals(["added", "exists", "failed"]) },
-  CloseRequested: {},
-  ExitElapsed: {},
-  DialogSettled: { open: Schema.Boolean },
+  ChangedInput: { value: Schema.String },
+  SubmittedForm: {},
+  CompletedSubmit: { result: Schema.Literals(["added", "exists", "failed"]) },
+  DismissedDialog: {},
+  ElapsedExit: {},
+  SettledDialog: { open: Schema.Boolean },
 });
 
 export class SubmitWhitelistHandle extends Command.Service<SubmitWhitelistHandle>()(
@@ -235,14 +247,14 @@ export class SubmitWhitelistHandle extends Command.Service<SubmitWhitelistHandle
           const result = yield* storage.addToWhitelist(username);
           if (result === "added") {
             yield* toast.show(`Added @${username} to whitelist`, "success");
-            return WhitelistDialogMessage.SubmitCompleted({ result: "added" });
+            return WhitelistDialogMessage.CompletedSubmit({ result: "added" });
           }
           if (result === "exists") {
             yield* toast.show(`@${username} is already in the whitelist`, "warning");
-            return WhitelistDialogMessage.SubmitCompleted({ result: "exists" });
+            return WhitelistDialogMessage.CompletedSubmit({ result: "exists" });
           }
           yield* toast.show("Could not update the whitelist. Try again.", "warning");
-          return WhitelistDialogMessage.SubmitCompleted({ result: "failed" });
+          return WhitelistDialogMessage.CompletedSubmit({ result: "failed" });
         });
     }),
   );
@@ -286,7 +298,7 @@ export class ScheduleModalDismissed extends Command.Service<ScheduleModalDismiss
 
 export const WaitModalExit = Command.make("WaitModalExit", {}, () =>
   Effect.sleep(Duration.millis(MODAL_EXIT_MS)).pipe(
-    Effect.as(WhitelistDialogMessage.ExitElapsed()),
+    Effect.as(WhitelistDialogMessage.ElapsedExit()),
   ),
 );
 
@@ -352,89 +364,172 @@ export const WhitelistDialogPropsSchema = Schema.Struct({
   initialEntered: Schema.optional(Schema.Boolean),
 });
 
+export const WhitelistDialogPhase = UiSchema.TaggedEnum({
+  Open: {
+    entered: Schema.Boolean,
+    submitting: Schema.Boolean,
+  },
+  Closing: {},
+  Closed: {},
+});
+export type WhitelistDialogPhase = typeof WhitelistDialogPhase.Type;
+
+const WhitelistDialogModelSchema = Schema.Struct({
+  theme: THEME_SCHEMA,
+  phase: WhitelistDialogPhase,
+  value: Schema.String,
+  validationError: Schema.Option(Schema.String),
+});
+
+type WhitelistDialogModel = typeof WhitelistDialogModelSchema.Type;
+
+function renderWhitelistField(
+  h: Html.H<typeof WhitelistDialogMessage.Type>,
+  model: WhitelistDialogModel,
+) {
+  return Field(h, {
+    props: {
+      id: USERNAME_INPUT_ID,
+      invalid: Option.isSome(model.validationError) ? true : undefined,
+    },
+    view: (field) => {
+      const errorNode = Option.isSome(model.validationError)
+        ? field
+            .error(h.p.class("xb-modal-error"))
+            ?.children(h.span.attr("id", USERNAME_ERROR_ID).children(model.validationError.value))
+        : undefined;
+      return h.div.children(
+        h.div.class("xb-modal-field").children(
+          h.span.class("xb-modal-at").attr("aria-hidden", "true").children("@"),
+          Input(h, {
+            element: field
+              .control(h.input)
+              .attrs({
+                id: USERNAME_INPUT_ID,
+                type: "text",
+                placeholder: "username",
+                "aria-label": "Username",
+                ...(Option.isNone(model.validationError)
+                  ? { "aria-describedby": USERNAME_ERROR_ID }
+                  : undefined),
+                autocomplete: "off",
+                spellcheck: "false",
+              })
+              .onMount(FocusInitialInputMount())
+              .on("keydown", (event) =>
+                event.key === "Enter" ? WhitelistDialogMessage.SubmittedForm() : undefined,
+              ),
+            props: { value: model.value },
+            onUpdate: ({ value }) => WhitelistDialogMessage.ChangedInput({ value }),
+          }),
+        ),
+        errorNode ??
+          h.p
+            .attr("id", USERNAME_ERROR_ID)
+            .class("xb-modal-error")
+            .attr("role", "alert")
+            .attr("hidden", ""),
+      );
+    },
+  });
+}
+
+function renderWhitelistActions(
+  h: Html.H<typeof WhitelistDialogMessage.Type>,
+  cancelButton: ReturnType<Html.H<typeof WhitelistDialogMessage.Type>["button"]["class"]>,
+) {
+  return h.div.class("xb-modal-actions").children(
+    Button(h, { element: cancelButton }).children("Cancel"),
+    Button(h, {
+      onPress: WhitelistDialogMessage.SubmittedForm(),
+    })
+      .class("xb-modal-confirm")
+      .children("Add to whitelist"),
+  );
+}
+
 export const WhitelistDialog = Html.component({
   name: "WhitelistDialog",
   props: WhitelistDialogPropsSchema,
-  model: Schema.Struct({
-    theme: THEME_SCHEMA,
-    open: Schema.Boolean,
-    closing: Schema.Boolean,
-    closed: Schema.Boolean,
-    entered: Schema.Boolean,
-    value: Schema.String,
-    submitting: Schema.Boolean,
-    validationError: Schema.NullOr(Schema.String),
-  }),
+  model: WhitelistDialogModelSchema,
   message: WhitelistDialogMessage,
 }).make({
   init: ({ props }) => ({
     theme: props.theme,
-    open: true,
-    closing: false,
-    closed: false,
-    entered: props.initialEntered ?? false,
+    phase: WhitelistDialogPhase.Open({
+      entered: props.initialEntered ?? false,
+      submitting: false,
+    }),
     value: "",
-    submitting: false,
-    validationError: null,
+    validationError: Option.none(),
   }),
   update: {
-    OpenedFrame: ($) => ($.model.open ? $.evolve({ entered: true }) : $.model),
-    InputChanged: ($, { value }) => $.evolve({ value, validationError: null }),
-    SubmitRequested: ($) => {
-      if ($.model.submitting || $.model.closed) {
+    OpenedFrame: ($) => {
+      if (!WhitelistDialogPhase.is("Open")($.model.phase)) return $.model;
+      return $.evolve({
+        phase: WhitelistDialogPhase.Open({ entered: true, submitting: $.model.phase.submitting }),
+      });
+    },
+    ChangedInput: ($, { value }) => $.evolve({ value, validationError: Option.none() }),
+    SubmittedForm: ($) => {
+      if (!WhitelistDialogPhase.is("Open")($.model.phase) || $.model.phase.submitting) {
         return $.model;
       }
-      const username = normalizeUsername($.model.value.trim());
-      if (!username) {
-        return $.evolve({ validationError: EMPTY_USERNAME_ERROR }).run(
-          FocusInvalidUsername.make({}),
-        );
+      const { entered } = $.model.phase;
+      const maybeUsername = Option.fromNullishOr(normalizeUsername($.model.value.trim()));
+      return Option.match(maybeUsername, {
+        onNone: () =>
+          $.evolve({ validationError: Option.some(EMPTY_USERNAME_ERROR) }).run(
+            FocusInvalidUsername.make({}),
+          ),
+        onSome: (username) =>
+          $.evolve({
+            phase: WhitelistDialogPhase.Open({ entered, submitting: true }),
+            validationError: Option.none(),
+          }).run(SubmitWhitelistHandle.make({ username })),
+      });
+    },
+    CompletedSubmit: ($, { result }) => {
+      if (!WhitelistDialogPhase.is("Open")($.model.phase)) {
+        return $.model;
       }
-      return $.evolve({ submitting: true, validationError: null }).run(
-        SubmitWhitelistHandle.make({ username }),
+      if (result === "failed") {
+        return $.evolve({
+          phase: WhitelistDialogPhase.Open({ entered: $.model.phase.entered, submitting: false }),
+        });
+      }
+      return $.evolve({ phase: WhitelistDialogPhase.Closing() }).run(
+        RestoreOverlayFocus.make({}),
+        WaitModalExit.make({}),
       );
     },
-    SubmitCompleted: ($, { result }) => {
-      if (result === "failed") {
-        return $.evolve({ submitting: false });
-      }
-      if ($.model.closed) {
-        return $.evolve({ submitting: false });
-      }
-      return $.evolve({
-        submitting: false,
-        open: false,
-        closing: true,
-        closed: true,
-      }).run(RestoreOverlayFocus.make({}), WaitModalExit.make({}));
-    },
-    CloseRequested: ($) => {
-      if ($.model.closed) {
+    DismissedDialog: ($) => {
+      if (!WhitelistDialogPhase.is("Open")($.model.phase)) {
         return $.model;
       }
-      return $.evolve({
-        open: false,
-        closing: true,
-        closed: true,
-      }).run(RestoreOverlayFocus.make({}), WaitModalExit.make({}));
+      return $.evolve({ phase: WhitelistDialogPhase.Closing() }).run(
+        RestoreOverlayFocus.make({}),
+        WaitModalExit.make({}),
+      );
     },
-    ExitElapsed: ($) => $.evolve({ closing: false }).run(ScheduleModalDismissed.make({})),
-    DialogSettled: ($, { open }) => (!open ? $.run(ScheduleModalDismissed.make({})) : $.model),
+    ElapsedExit: ($) =>
+      $.evolve({ phase: WhitelistDialogPhase.Closed() }).run(ScheduleModalDismissed.make({})),
+    SettledDialog: ($, { open }) => (!open ? $.run(ScheduleModalDismissed.make({})) : $.model),
   },
   view: (h, model) =>
     Dialog(h, {
       props: {
-        open: model.open,
+        open: WhitelistDialogPhase.is("Open")(model.phase),
         topLayer: false,
-        holdExit: model.closing,
+        holdExit: WhitelistDialogPhase.is("Closing")(model.phase),
         disablePointerDismissal: false,
       },
       onEmit: (event) => {
         if (event._tag === "RequestedClose" && event.reason !== "focus-out") {
-          return WhitelistDialogMessage.CloseRequested();
+          return WhitelistDialogMessage.DismissedDialog();
         }
         if (event._tag === "Settled") {
-          return WhitelistDialogMessage.DialogSettled({ open: event.open });
+          return WhitelistDialogMessage.SettledDialog({ open: event.open });
         }
         return undefined;
       },
@@ -448,7 +543,10 @@ export const WhitelistDialog = Html.component({
                   .class("xb-root xb-modal-backdrop")
                   .attrs({
                     "data-xb-theme": model.theme,
-                    "data-state": model.open && model.entered ? "open" : "closed",
+                    "data-state":
+                      WhitelistDialogPhase.is("Open")(model.phase) && model.phase.entered
+                        ? "open"
+                        : "closed",
                   }),
               )
               .children(
@@ -477,69 +575,8 @@ export const WhitelistDialog = Html.component({
                     dialog
                       .description(h.p)
                       .children("Whitelisted users are never blocked or muted."),
-                    Field(h, {
-                      props: {
-                        id: USERNAME_INPUT_ID,
-                        invalid: model.validationError !== null ? true : undefined,
-                      },
-                      view: (field) => {
-                        const errorNode =
-                          model.validationError !== null
-                            ? field
-                                .error(h.p.class("xb-modal-error"))
-                                ?.children(
-                                  h.span
-                                    .attr("id", USERNAME_ERROR_ID)
-                                    .children(model.validationError),
-                                )
-                            : undefined;
-                        return h.div.children(
-                          h.div.class("xb-modal-field").children(
-                            h.span.class("xb-modal-at").attr("aria-hidden", "true").children("@"),
-                            Input(h, {
-                              element: field
-                                .control(h.input)
-                                .attrs({
-                                  id: USERNAME_INPUT_ID,
-                                  type: "text",
-                                  placeholder: "username",
-                                  "aria-label": "Username",
-                                  ...(model.validationError === null
-                                    ? { "aria-describedby": USERNAME_ERROR_ID }
-                                    : undefined),
-                                  autocomplete: "off",
-                                  spellcheck: "false",
-                                })
-                                .onMount(FocusInitialInputMount())
-                                .on("keydown", (event) =>
-                                  event.key === "Enter"
-                                    ? WhitelistDialogMessage.SubmitRequested()
-                                    : undefined,
-                                ),
-                              props: { value: model.value },
-                              onUpdate: ({ value }) =>
-                                WhitelistDialogMessage.InputChanged({ value }),
-                            }),
-                          ),
-                          errorNode ??
-                            h.p
-                              .attr("id", USERNAME_ERROR_ID)
-                              .class("xb-modal-error")
-                              .attr("role", "alert")
-                              .attr("hidden", ""),
-                        );
-                      },
-                    }),
-                    h.div.class("xb-modal-actions").children(
-                      Button(h, {
-                        element: dialog.close(h.button.class("xb-modal-cancel")),
-                      }).children("Cancel"),
-                      Button(h, {
-                        onPress: WhitelistDialogMessage.SubmitRequested(),
-                      })
-                        .class("xb-modal-confirm")
-                        .children("Add to whitelist"),
-                    ),
+                    renderWhitelistField(h, model),
+                    renderWhitelistActions(h, dialog.close(h.button.class("xb-modal-cancel"))),
                   ),
               ),
           ),
@@ -560,17 +597,17 @@ function enqueueToastCommand(command: ToastBusCommand): void {
     pendingToastQueue.push(command);
     return;
   }
-  for (const listener of activeToastListeners) {
+  Array.forEach(activeToastListeners, (listener) => {
     listener(command);
-  }
+  });
 }
 
 function broadcastToastTheme(theme: ThemeName): void {
   if (toastTheme === theme) return;
   toastTheme = theme;
-  for (const listener of activeThemeListeners) {
+  Array.forEach(activeThemeListeners, (listener) => {
     listener(theme);
-  }
+  });
 }
 
 const liveToastBusLayer: Layer.Layer<ToastBusService> = Layer.succeed(ToastBusService, {
@@ -581,12 +618,9 @@ const liveToastBusLayer: Layer.Layer<ToastBusService> = Layer.succeed(ToastBusSe
           Queue.offerUnsafe(queue, command);
         };
         activeToastListeners.add(listener);
-        while (pendingToastQueue.length > 0) {
-          const next = pendingToastQueue.shift();
-          if (next) {
-            Queue.offerUnsafe(queue, next);
-          }
-        }
+        Array.forEach(pendingToastQueue.splice(0), (next) => {
+          Queue.offerUnsafe(queue, next);
+        });
         return () => {
           activeToastListeners.delete(listener);
         };

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Queue, Schema, Stream } from "effect";
+import { Context, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
 
 import type { BlockedAccount, BlockedStats } from "../../packages/storage/blocked-merge";
 import { blockedStore, type OutboxItem } from "../../packages/storage/blocked-store";
@@ -65,7 +65,7 @@ function makeWatchSettingsStream(): Stream.Stream<Settings> {
           return undefined;
         }
         const listener = (
-          changes: Record<string, chrome.storage.StorageChange>,
+          changes: globalThis.Record<string, chrome.storage.StorageChange>,
           areaName: string,
         ) => {
           const change = changes[SETTINGS_KEY];
@@ -88,7 +88,7 @@ export interface StorageServiceShape {
   writeSettings(settings: Settings): Effect.Effect<void>;
   readonly readCloudBackupEnabled: Effect.Effect<boolean>;
   writeCloudBackupEnabled(enabled: boolean): Effect.Effect<void>;
-  readonly readDockPosition: Effect.Effect<DockPosition | null>;
+  readonly readDockPosition: Effect.Effect<Option.Option<DockPosition>>;
   writeDockPosition(position: DockPosition): Effect.Effect<void>;
   readonly getWhitelist: Effect.Effect<string[]>;
   addToWhitelist(username: string): Effect.Effect<WhitelistAddResult>;
@@ -112,7 +112,7 @@ const liveStorageService: StorageServiceShape = {
     Effect.promise(() => storageSet({ [CLOUD_BACKUP_KEY]: enabled })),
   readDockPosition: Effect.promise(async () => {
     const position = await storageGet<unknown>(DOCK_POSITION_KEY);
-    return isDockPosition(position) ? position : null;
+    return isDockPosition(position) ? Option.some(position) : Option.none();
   }),
   writeDockPosition: (position) =>
     Effect.promise(() => storageSet({ [DOCK_POSITION_KEY]: position })),

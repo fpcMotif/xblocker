@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Effect, Exit, Fiber, Scope, Stream } from "effect";
+import { Effect, Exit, Fiber, Option, Scope, Stream } from "effect";
 
 import { StorageService } from "../../entrypoints/lib/storage-service.ts";
 import { blockedStore } from "../../packages/storage/blocked-store.ts";
@@ -121,7 +121,7 @@ describe("StorageService", () => {
         return yield* storage.readDockPosition;
       }),
     );
-    expect(invalid).toBeNull();
+    expect(Option.isNone(invalid)).toBe(true);
 
     const saved = await runWithStorage(
       Effect.gen(function* () {
@@ -130,7 +130,7 @@ describe("StorageService", () => {
         return yield* storage.readDockPosition;
       }),
     );
-    expect(saved).toEqual({ x: 42, y: 120 });
+    expect(saved).toEqual(Option.some({ x: 42, y: 120 }));
   });
 
   test("SS-04 manages whitelist entries via package root store", async () => {

@@ -23,9 +23,9 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
     })
     .style(SVG_BASE_STYLE);
 
-  switch (type) {
-    case "loading":
-      return base.class("xb-spin").children(
+  const renderers = {
+    loading: () =>
+      base.class("xb-spin").children(
         h.circle.attrs({
           cx: "12",
           cy: "12",
@@ -37,9 +37,9 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
           "stroke-dasharray": "42",
           "stroke-dashoffset": "28",
         }),
-      );
-    case "drag":
-      return base.children(
+      ),
+    drag: () =>
+      base.children(
         ...DRAG_COORDS.flatMap((y) =>
           [9, 15].map((x) =>
             h.circle.attrs({
@@ -50,9 +50,9 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
             }),
           ),
         ),
-      );
-    case "block":
-      return base.children(
+      ),
+    block: () =>
+      base.children(
         h.circle.attrs({
           cx: "12",
           cy: "12",
@@ -67,9 +67,9 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
           "stroke-width": "2",
           "stroke-linecap": "round",
         }),
-      );
-    case "mute":
-      return base.children(
+      ),
+    mute: () =>
+      base.children(
         h.path.attrs({
           d: "M11 5L6 9H2v6h4l5 4V5z",
           stroke: "currentColor",
@@ -84,9 +84,9 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
           "stroke-width": "2",
           "stroke-linecap": "round",
         }),
-      );
-    case "whitelist":
-      return base.children(
+      ),
+    whitelist: () =>
+      base.children(
         h.path.attrs({
           d: "M12 3l7 3v5c0 4.5-3 8.1-7 9.5C8 19.1 5 15.5 5 11V6l7-3z",
           stroke: "currentColor",
@@ -102,16 +102,16 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
           "stroke-linejoin": "round",
           fill: "none",
         }),
-      );
-    case "shield":
-      return base.children(
+      ),
+    shield: () =>
+      base.children(
         h.path.attrs({
           d: "M12 2.5l7 2.6v5.4c0 4.6-3 8.3-7 9.5-4-1.2-7-4.9-7-9.5V5.1l7-2.6z",
           fill: "currentColor",
         }),
-      );
-    case "settings":
-      return base.children(
+      ),
+    settings: () =>
+      base.children(
         h.circle.attrs({
           cx: "12",
           cy: "12",
@@ -128,9 +128,9 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
           "stroke-linejoin": "round",
           fill: "none",
         }),
-      );
-    case "check":
-      return base.children(
+      ),
+    check: () =>
+      base.children(
         h.path.attrs({
           d: "M5 12.5l4.5 4.5L19 7.5",
           stroke: "currentColor",
@@ -139,9 +139,9 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
           "stroke-linejoin": "round",
           fill: "none",
         }),
-      );
-    case "info":
-      return base.children(
+      ),
+    info: () =>
+      base.children(
         h.circle.attrs({
           cx: "12",
           cy: "12",
@@ -162,16 +162,17 @@ export function renderUiIcon<Msg>(h: Html.H<Msg>, type: UiIconType, size = 18) {
           r: "1.25",
           fill: "currentColor",
         }),
-      );
-    case "cross":
-    default:
-      return base.children(
+      ),
+    cross: () =>
+      base.children(
         h.path.attrs({
           d: "M7 7l10 10m0-10L7 17",
           stroke: "currentColor",
           "stroke-width": "2.5",
           "stroke-linecap": "round",
         }),
-      );
-  }
+      ),
+  } satisfies globalThis.Record<UiIconType, () => unknown>;
+
+  return renderers[type]();
 }

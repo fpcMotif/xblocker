@@ -9,7 +9,7 @@ import {
   VirtualListScrollTarget,
 } from "@effect/ui-kit";
 import * as stylex from "@stylexjs/stylex";
-import { Duration, Effect, Layer, Option, Schema } from "effect";
+import { Array, Duration, Effect, Layer, Option, Result, Schema } from "effect";
 
 import { normalizeUsername } from "../../../packages/storage/settings";
 import { cx } from "../../lib/cx";
@@ -40,15 +40,17 @@ function parseWhitelistImport(raw: string): WhitelistParsedImport {
   } catch {
     return { status: "invalid" };
   }
-  if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === "string")) {
+  if (!globalThis.Array.isArray(parsed) || !parsed.every((item) => typeof item === "string")) {
     return { status: "invalid" };
   }
   if (parsed.length > WHITELIST_IMPORT_MAX) {
     return { status: "tooLarge" };
   }
-  const usernames = parsed.map((item) => normalizeUsername(item));
-  const validUsernames = usernames.filter((username): username is string => username !== null);
-  if (validUsernames.length !== usernames.length) {
+  const validUsernames = Array.filterMap(parsed, (item) => {
+    const username = normalizeUsername(item);
+    return username === null ? Result.failVoid : Result.succeed(username);
+  });
+  if (validUsernames.length !== parsed.length) {
     return { status: "invalid" };
   }
   return { status: "valid", usernames: validUsernames };
@@ -103,10 +105,10 @@ export const WhitelistMessage = UiSchema.TaggedEnum({
   CompletedRemove: { handle: Schema.String },
   ClickedExport: {},
   ClickedImport: {},
-  SelectedImportFile: { file: Schema.NullOr(FileSchema) },
+  SelectedImportFile: { file: Schema.Option(FileSchema) },
   CompletedImport: {
     status: WhitelistImportStatusSchema,
-    entries: Schema.NullOr(Schema.Array(Schema.String)),
+    entries: Schema.Option(Schema.Array(Schema.String)),
   },
 });
 
@@ -167,13 +169,13 @@ export class ImportWhitelistFile extends Command.Service<ImportWhitelistFile>()(
           if (parsed.status === "invalid") {
             return WhitelistMessage.CompletedImport({
               status: { message: "That file isn't a whitelist export.", tone: "danger" },
-              entries: null,
+              entries: Option.none(),
             });
           }
           if (parsed.status === "tooLarge") {
             return WhitelistMessage.CompletedImport({
               status: { message: WHITELIST_IMPORT_TOO_LARGE_MESSAGE, tone: "danger" },
-              entries: null,
+              entries: Option.none(),
             });
           }
           const { added, skipped } = yield* storage.addManyToWhitelist(parsed.usernames);
@@ -183,7 +185,7 @@ export class ImportWhitelistFile extends Command.Service<ImportWhitelistFile>()(
               message: `Imported ${added}, skipped ${skipped} duplicates.`,
               tone: "default",
             },
-            entries,
+            entries: Option.some(entries),
           });
         });
     }),
@@ -246,28 +248,32 @@ const WhitelistModelSchema = Schema.Struct({
   entries: Schema.Array(Schema.String),
   confirmRequired: Schema.Boolean,
   addDraft: Schema.String,
-  addError: Schema.NullOr(Schema.String),
+  addError: Schema.Option(Schema.String),
   searchDraft: Schema.String,
   searchQuery: Schema.String,
-  confirmingHandle: Schema.NullOr(Schema.String),
+  confirmingHandle: Schema.Option(Schema.String),
   removingHandles: Schema.Array(Schema.String),
-  importStatus: Schema.NullOr(WhitelistImportStatusSchema),
+  importStatus: Schema.Option(WhitelistImportStatusSchema),
   scrollSeq: Schema.Number,
   scrollTo: Schema.optional(WhitelistScrollToSchema),
 });
 
+type WhitelistModel = typeof WhitelistModelSchema.Type;
+
+const ADD_RESULT_ERRORS: globalThis.Record<Exclude<WhitelistAddResult, "added">, string> = {
+  invalid: "Not a valid handle.",
+  exists: "That handle is already whitelisted.",
+  error: "Something went wrong. Try again.",
+};
+
 function errorTextForAddResult(result: Exclude<WhitelistAddResult, "added">): string {
-  return result === "invalid"
-    ? "Not a valid handle."
-    : result === "exists"
-      ? "That handle is already whitelisted."
-      : "Something went wrong. Try again.";
+  return ADD_RESULT_ERRORS[result];
 }
 
 function filterEntries(entries: ReadonlyArray<string>, searchQuery: string): ReadonlyArray<string> {
   if (!searchQuery) return entries;
   const needle = searchQuery.toLowerCase();
-  return entries.filter((entry) => entry.toLowerCase().includes(needle));
+  return Array.filter(entries, (entry) => entry.toLowerCase().includes(needle));
 }
 
 function renderTableHeader(h: Html.H<typeof WhitelistMessage.Type>) {
@@ -275,6 +281,181 @@ function renderTableHeader(h: Html.H<typeof WhitelistMessage.Type>) {
     .class(cx(stylex.props(styles.tableHead), "xb-opt-table-head"))
     .style({ gridTemplateColumns: ROW_GRID })
     .children(h.span("Handle"), h.span());
+}
+
+function renderWhitelistToolbar(h: Html.H<typeof WhitelistMessage.Type>, model: WhitelistModel) {
+  return h.div.class(cx(stylex.props(styles.toolbar), "xb-opt-toolbar")).children(
+    Field(h, {
+      key: "whitelist-add-field",
+      props: { invalid: Option.isSome(model.addError) },
+      view: (field) =>
+        field
+          .root(
+            h.form
+              .style({ display: "flex", gap: "8px" })
+              .on("submit", () => WhitelistMessage.SubmittedAdd(), { preventDefault: true }),
+          )
+          .children(
+            Input(h, {
+              element: field.control(h.input.ref(AddInputRef)),
+              props: { value: model.addDraft },
+              onUpdate: ({ value }) => WhitelistMessage.UpdatedAddDraft({ value }),
+            })
+              .class(cx(stylex.props(styles.input), "xb-opt-input"))
+              .attrs({
+                placeholder: "@handle",
+                autocomplete: "off",
+                "aria-label": "Add handle to whitelist",
+                "data-invalid": Option.isSome(model.addError) ? "true" : undefined,
+              }),
+            Button(h, { props: { type: "submit" } })
+              .class(cx(stylex.props(styles.btn, styles.btnPrimary), "xb-opt-btn"))
+              .attr("data-variant", "primary")
+              .children("Add"),
+          ),
+    }),
+    Input(h, {
+      props: { value: model.searchDraft },
+      onUpdate: ({ value }) => WhitelistMessage.UpdatedSearchDraft({ value }),
+    })
+      .class(cx(stylex.props(styles.input), "xb-opt-input"))
+      .attrs({
+        type: "search",
+        placeholder: "Search whitelist",
+        "aria-label": "Search whitelist",
+      }),
+    h.div.class(cx(stylex.props(styles.toolbarSpacer), "xb-opt-toolbar-spacer")),
+    Button(h, { onPress: WhitelistMessage.ClickedImport() })
+      .class(cx(stylex.props(styles.btn, styles.btnSecondary), "xb-opt-btn"))
+      .attr("data-variant", "secondary")
+      .children("Import JSON"),
+    Button(h, { onPress: WhitelistMessage.ClickedExport() })
+      .class(cx(stylex.props(styles.btn, styles.btnSecondary), "xb-opt-btn"))
+      .attr("data-variant", "secondary")
+      .children("Export JSON"),
+    h.input
+      .ref(ImportFileInputRef)
+      .attrs({ type: "file", accept: "application/json", hidden: "" })
+      .on("change", ({ files }) =>
+        WhitelistMessage.SelectedImportFile({ file: Option.fromNullishOr(files[0]) }),
+      ),
+  );
+}
+
+function renderWhitelistCaptions(h: Html.H<typeof WhitelistMessage.Type>, model: WhitelistModel) {
+  const dangerImport = Option.exists(model.importStatus, (s) => s.tone === "danger");
+  return [
+    h.p
+      .class(
+        cx(
+          stylex.props(
+            styles.fieldCaption,
+            Option.isSome(model.addError) && styles.fieldCaptionDanger,
+          ),
+          "xb-opt-field-caption",
+        ),
+      )
+      .attrs({
+        hidden: Option.isNone(model.addError) ? "" : undefined,
+        "data-tone": Option.isSome(model.addError) ? "danger" : undefined,
+      })
+      .children(Option.isSome(model.addError) ? model.addError.value : ""),
+    h.p
+      .class(
+        cx(
+          stylex.props(styles.fieldCaption, dangerImport && styles.fieldCaptionDanger),
+          "xb-opt-field-caption",
+        ),
+      )
+      .attrs({
+        hidden: Option.isNone(model.importStatus) ? "" : undefined,
+        "data-tone": dangerImport ? "danger" : undefined,
+      })
+      .children(
+        Option.match(model.importStatus, { onNone: () => "", onSome: (status) => status.message }),
+      ),
+  ];
+}
+
+function renderWhitelistTable(
+  h: Html.H<typeof WhitelistMessage.Type>,
+  model: WhitelistModel,
+  visible: ReadonlyArray<string>,
+) {
+  if (Array.isReadonlyArrayEmpty(model.entries)) {
+    return h.div
+      .class(cx(stylex.props(shellStyles.empty), "xb-opt-empty"))
+      .children(
+        h.p("No whitelisted handles yet."),
+        h.p("Add a handle above to exclude it from bulk block and mute runs."),
+      );
+  }
+  const scrollToProp: VirtualListScrollTo | undefined = model.scrollTo;
+  return Array.match(visible, {
+    onEmpty: () =>
+      h.div.class(cx(stylex.props(styles.table), "xb-opt-table")).children(
+        renderTableHeader(h),
+        h.p
+          .class(cx(stylex.props(styles.fieldCaption), "xb-opt-field-caption"))
+          .style({ padding: "16px" })
+          .children(`No handles match "${model.searchQuery}".`),
+      ),
+    onNonEmpty: (items) =>
+      h.div.class(cx(stylex.props(styles.table), "xb-opt-table")).children(
+        renderTableHeader(h),
+        VirtualList(h, {
+          key: "whitelist-vlist",
+          props: {
+            keys: items,
+            itemSize: WHITELIST_ROW_HEIGHT,
+            initialCount: 20,
+            measure: false,
+            scrollTo: scrollToProp,
+          },
+          view: (vl) =>
+            vl
+              .viewport(
+                vl.list(h.div.class(cx(stylex.props(styles.tableScroll), "xb-opt-table-scroll"))),
+              )
+              .children(
+                Array.getSomes(
+                  Array.map(vl.items, (index) =>
+                    Option.map(Array.get(items, index), (handle) => {
+                      const confirming = Option.exists(
+                        model.confirmingHandle,
+                        (h0) => h0 === handle,
+                      );
+                      return vl
+                        .item({
+                          element: h.div
+                            .key(handle)
+                            .class(cx(stylex.props(styles.tableRow), "xb-opt-table-row"))
+                            .style({ gridTemplateColumns: ROW_GRID })
+                            .attr("tabindex", "0"),
+                          index,
+                        })
+                        .children(
+                          h.span
+                            .class(cx(stylex.props(styles.cellHandle), "xb-opt-cell-handle"))
+                            .children(`@${handle}`),
+                          Button(h, {
+                            onPress: WhitelistMessage.ClickedRemove({ handle }),
+                          })
+                            .class(cx(stylex.props(styles.ghostIcon), "xb-opt-ghost-icon"))
+                            .attrs({
+                              "aria-label": `Remove ${handle} from whitelist`,
+                              "data-handle": handle,
+                              "data-confirming": confirming ? "true" : "false",
+                            })
+                            .children(confirming ? "Confirm?" : renderUiIcon(h, "cross", 14)),
+                        );
+                    }),
+                  ),
+                ),
+              ),
+        }),
+      ),
+  });
 }
 
 export const WhitelistPane = Html.component({
@@ -291,12 +472,12 @@ export const WhitelistPane = Html.component({
       entries: $.props.initialEntries,
       confirmRequired: $.props.confirmRequired,
       addDraft: "",
-      addError: null,
+      addError: Option.none(),
       searchDraft: "",
       searchQuery: "",
-      confirmingHandle: null,
+      confirmingHandle: Option.none(),
       removingHandles: [],
-      importStatus: null,
+      importStatus: Option.none(),
       scrollSeq: 0,
       scrollTo: undefined,
     }),
@@ -306,15 +487,15 @@ export const WhitelistPane = Html.component({
       SubmittedAdd: () => $.set($.model).run(AddWhitelistHandle.make({ raw: $.model.addDraft })),
       CompletedAdd: ({ raw, result }) => {
         if (result !== "added") {
-          return $.evolve({ addError: errorTextForAddResult(result) });
+          return $.evolve({ addError: Option.some(errorTextForAddResult(result)) });
         }
-        const username = normalizeUsername(raw);
-        const nextEntries = username ? [...$.model.entries, username] : $.model.entries;
+        const maybeUsername = Option.fromNullishOr(normalizeUsername(raw));
+        const nextEntries = [...$.model.entries, ...Array.fromOption(maybeUsername)];
         const nextSeq = $.model.scrollSeq + 1;
         return $.evolve({
           entries: nextEntries,
           addDraft: "",
-          addError: null,
+          addError: Option.none(),
           scrollSeq: nextSeq,
           scrollTo: $.model.searchQuery
             ? undefined
@@ -326,32 +507,42 @@ export const WhitelistPane = Html.component({
       AppliedSearch: ({ query }) => $.evolve({ searchQuery: query }),
       ClickedRemove: ({ handle }) => {
         if ($.model.removingHandles.includes(handle)) return $.model;
-        if (!$.model.confirmRequired || $.model.confirmingHandle === handle) {
+        if (
+          !$.model.confirmRequired ||
+          Option.exists($.model.confirmingHandle, (h) => h === handle)
+        ) {
           return $.evolve({
-            confirmingHandle: null,
+            confirmingHandle: Option.none(),
             removingHandles: [...$.model.removingHandles, handle],
           }).run(RemoveWhitelistHandle.make({ handle }), Command.interrupt(ExpireWhitelistConfirm));
         }
-        return $.evolve({ confirmingHandle: handle }).run(ExpireWhitelistConfirm.make({ handle }));
+        return $.evolve({ confirmingHandle: Option.some(handle) }).run(
+          ExpireWhitelistConfirm.make({ handle }),
+        );
       },
       ExpiredConfirm: ({ handle }) =>
-        $.model.confirmingHandle === handle ? $.evolve({ confirmingHandle: null }) : $.model,
+        Option.exists($.model.confirmingHandle, (h) => h === handle)
+          ? $.evolve({ confirmingHandle: Option.none() })
+          : $.model,
       CompletedRemove: ({ handle }) => {
         const lower = handle.toLowerCase();
         return $.evolve({
-          entries: $.model.entries.filter((entry) => entry.toLowerCase() !== lower),
-          removingHandles: $.model.removingHandles.filter((item) => item !== handle),
+          entries: Array.filter($.model.entries, (entry) => entry.toLowerCase() !== lower),
+          removingHandles: Array.filter($.model.removingHandles, (item) => item !== handle),
         });
       },
       ClickedExport: () =>
         $.set($.model).run(ExportWhitelistCommand.make({ entries: $.model.entries })),
       ClickedImport: () => $.set($.model).run(OpenWhitelistFilePicker.make()),
-      SelectedImportFile: ({ file }) =>
-        file ? $.set($.model).run(ImportWhitelistFile.make({ file })) : $.model,
-      CompletedImport: ({ status, entries }) =>
+      SelectedImportFile: ({ file: maybeFile }) =>
+        Option.match(maybeFile, {
+          onNone: () => $.model,
+          onSome: (file) => $.set($.model).run(ImportWhitelistFile.make({ file })),
+        }),
+      CompletedImport: ({ status, entries: maybeEntries }) =>
         $.evolve({
-          importStatus: status,
-          entries: entries ?? $.model.entries,
+          importStatus: Option.some(status),
+          entries: Option.isSome(maybeEntries) ? maybeEntries.value : $.model.entries,
         }),
     }),
   view: (h, model) => {
@@ -360,75 +551,6 @@ export const WhitelistPane = Html.component({
     const noun = total === 1 ? "handle" : "handles";
     const footerText =
       visible.length === total ? `${total} ${noun}` : `${visible.length} of ${total} ${noun}`;
-
-    const scrollToProp: VirtualListScrollTo | undefined = model.scrollTo;
-
-    const tableSection =
-      total === 0
-        ? h.div
-            .class(cx(stylex.props(shellStyles.empty), "xb-opt-empty"))
-            .children(
-              h.p("No whitelisted handles yet."),
-              h.p("Add a handle above to exclude it from bulk block and mute runs."),
-            )
-        : visible.length === 0
-          ? h.div.class(cx(stylex.props(styles.table), "xb-opt-table")).children(
-              renderTableHeader(h),
-              h.p
-                .class(cx(stylex.props(styles.fieldCaption), "xb-opt-field-caption"))
-                .style({ padding: "16px" })
-                .children(`No handles match "${model.searchQuery}".`),
-            )
-          : h.div.class(cx(stylex.props(styles.table), "xb-opt-table")).children(
-              renderTableHeader(h),
-              VirtualList(h, {
-                key: "whitelist-vlist",
-                props: {
-                  keys: visible,
-                  itemSize: WHITELIST_ROW_HEIGHT,
-                  initialCount: 20,
-                  measure: false,
-                  scrollTo: scrollToProp,
-                },
-                view: (vl) =>
-                  vl
-                    .viewport(
-                      vl.list(
-                        h.div.class(cx(stylex.props(styles.tableScroll), "xb-opt-table-scroll")),
-                      ),
-                    )
-                    .children(
-                      vl.items.map((index) => {
-                        const handle = visible[index]!;
-                        const confirming = model.confirmingHandle === handle;
-                        return vl
-                          .item({
-                            element: h.div
-                              .key(handle)
-                              .class(cx(stylex.props(styles.tableRow), "xb-opt-table-row"))
-                              .style({ gridTemplateColumns: ROW_GRID })
-                              .attr("tabindex", "0"),
-                            index,
-                          })
-                          .children(
-                            h.span
-                              .class(cx(stylex.props(styles.cellHandle), "xb-opt-cell-handle"))
-                              .children(`@${handle}`),
-                            Button(h, {
-                              onPress: WhitelistMessage.ClickedRemove({ handle }),
-                            })
-                              .class(cx(stylex.props(styles.ghostIcon), "xb-opt-ghost-icon"))
-                              .attrs({
-                                "aria-label": `Remove ${handle} from whitelist`,
-                                "data-handle": handle,
-                                "data-confirming": confirming ? "true" : "false",
-                              })
-                              .children(confirming ? "Confirm?" : renderUiIcon(h, "cross", 14)),
-                          );
-                      }),
-                    ),
-              }),
-            );
 
     return h.div.class(cx(stylex.props(styles.paneTable), "xb-opt-pane-table")).children(
       h.div
@@ -439,93 +561,12 @@ export const WhitelistPane = Html.component({
             .class(cx(stylex.props(shellStyles.paneHeaderP)))
             .children("Handles excluded from bulk block and mute runs."),
         ),
-      h.div.class(cx(stylex.props(styles.toolbar), "xb-opt-toolbar")).children(
-        Field(h, {
-          key: "whitelist-add-field",
-          props: { invalid: model.addError !== null },
-          view: (field) =>
-            field
-              .root(
-                h.form
-                  .style({ display: "flex", gap: "8px" })
-                  .on("submit", () => WhitelistMessage.SubmittedAdd(), { preventDefault: true }),
-              )
-              .children(
-                Input(h, {
-                  element: field.control(h.input.ref(AddInputRef)),
-                  props: { value: model.addDraft },
-                  onUpdate: ({ value }) => WhitelistMessage.UpdatedAddDraft({ value }),
-                })
-                  .class(cx(stylex.props(styles.input), "xb-opt-input"))
-                  .attrs({
-                    placeholder: "@handle",
-                    autocomplete: "off",
-                    "aria-label": "Add handle to whitelist",
-                    "data-invalid": model.addError ? "true" : undefined,
-                  }),
-                Button(h, { props: { type: "submit" } })
-                  .class(cx(stylex.props(styles.btn, styles.btnPrimary), "xb-opt-btn"))
-                  .attr("data-variant", "primary")
-                  .children("Add"),
-              ),
-        }),
-        Input(h, {
-          props: { value: model.searchDraft },
-          onUpdate: ({ value }) => WhitelistMessage.UpdatedSearchDraft({ value }),
-        })
-          .class(cx(stylex.props(styles.input), "xb-opt-input"))
-          .attrs({
-            type: "search",
-            placeholder: "Search whitelist",
-            "aria-label": "Search whitelist",
-          }),
-        h.div.class(cx(stylex.props(styles.toolbarSpacer), "xb-opt-toolbar-spacer")),
-        Button(h, { onPress: WhitelistMessage.ClickedImport() })
-          .class(cx(stylex.props(styles.btn, styles.btnSecondary), "xb-opt-btn"))
-          .attr("data-variant", "secondary")
-          .children("Import JSON"),
-        Button(h, { onPress: WhitelistMessage.ClickedExport() })
-          .class(cx(stylex.props(styles.btn, styles.btnSecondary), "xb-opt-btn"))
-          .attr("data-variant", "secondary")
-          .children("Export JSON"),
-        h.input
-          .ref(ImportFileInputRef)
-          .attrs({ type: "file", accept: "application/json", hidden: "" })
-          .on("change", ({ files }) =>
-            WhitelistMessage.SelectedImportFile({ file: files[0] ?? null }),
-          ),
-      ),
-      h.p
-        .class(
-          cx(
-            stylex.props(styles.fieldCaption, model.addError !== null && styles.fieldCaptionDanger),
-            "xb-opt-field-caption",
-          ),
-        )
-        .attrs({
-          hidden: model.addError === null ? "" : undefined,
-          "data-tone": model.addError !== null ? "danger" : undefined,
-        })
-        .children(model.addError ?? ""),
-      h.p
-        .class(
-          cx(
-            stylex.props(
-              styles.fieldCaption,
-              model.importStatus?.tone === "danger" && styles.fieldCaptionDanger,
-            ),
-            "xb-opt-field-caption",
-          ),
-        )
-        .attrs({
-          hidden: model.importStatus === null ? "" : undefined,
-          "data-tone": model.importStatus?.tone === "danger" ? "danger" : undefined,
-        })
-        .children(model.importStatus?.message ?? ""),
-      tableSection,
+      renderWhitelistToolbar(h, model),
+      ...renderWhitelistCaptions(h, model),
+      renderWhitelistTable(h, model, visible),
       h.div
         .class(cx(stylex.props(styles.footer), "xb-opt-footer"))
-        .style({ display: total === 0 ? "none" : "" })
+        .style({ display: Array.isReadonlyArrayEmpty(model.entries) ? "none" : "" })
         .children(h.span.class("xb-opt-footer-count").children(footerText)),
     );
   },

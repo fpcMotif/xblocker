@@ -1,5 +1,6 @@
 import { Html } from "@effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
+import { Option } from "effect";
 
 import { cx } from "../../lib/cx";
 import { renderUiIcon } from "../../lib/ui-icons";
@@ -7,7 +8,7 @@ import { optionsShellStyles as styles } from "../options-shell.stylex";
 
 const REPO_URL = "https://github.com/daymade/Twitter-Block-Porn";
 
-export function AboutPane<M>(h: Html.H<M>, props: { readonly version: string | null }) {
+export function AboutPane<M>(h: Html.H<M>, props: { readonly version: Option.Option<string> }) {
   return h.div.class(cx(stylex.props(styles.paneForm), "xb-opt-pane-form")).children(
     h.div
       .class(cx(stylex.props(styles.paneHeader), "xb-opt-pane-header"))
@@ -19,9 +20,12 @@ export function AboutPane<M>(h: Html.H<M>, props: { readonly version: string | n
       h.div
         .class(cx(stylex.props(styles.aboutMark), "xb-opt-about-mark"))
         .children(renderUiIcon(h, "shield", 18)),
-      h.p
-        .class(cx(stylex.props(styles.aboutVersion), "xb-opt-about-version"))
-        .children(props.version ? `Version ${props.version}` : "Version unknown"),
+      h.p.class(cx(stylex.props(styles.aboutVersion), "xb-opt-about-version")).children(
+        Option.match(props.version, {
+          onNone: () => "Version unknown",
+          onSome: (version) => `Version ${version}`,
+        }),
+      ),
       h.p
         .class(cx(stylex.props(styles.aboutTagline), "xb-opt-about-tagline"))
         .children("Local-first reply-spam blocking for X, with optional private cloud backup."),

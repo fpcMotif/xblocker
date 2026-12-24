@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Component } from "@effect/ui";
 import { Locator, Story, TestHost } from "@effect/ui/testing";
 import { HtmlPlay } from "@effect/ui/html/testing";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
 import { createActionButton } from "../../entrypoints/content/buttons.ts";
@@ -28,6 +28,7 @@ import {
   WhitelistDialog,
   WhitelistDialogLayer,
   WhitelistDialogMessage,
+  WhitelistDialogPhase,
 } from "../../entrypoints/content/overlays.ts";
 import { ensureStyles } from "../../entrypoints/content/styles.ts";
 import { applyTheme, detectTheme, observeThemeChanges } from "../../entrypoints/content/theme.ts";
@@ -1047,31 +1048,33 @@ describe("Overlay Components Story and Play", () => {
         expect(dismissed).toEqual(["t-1"]);
 
         const modalStory = yield* Story.make(WhitelistDialog, { theme: "light" });
-        modalStory.send(WhitelistDialogMessage.SubmitRequested());
-        expect(modalStory.model.validationError).toContain("Enter a username");
+        modalStory.send(WhitelistDialogMessage.SubmittedForm());
+        expect(Option.getOrNull(modalStory.model.validationError)).toContain("Enter a username");
         modalStory.resolve(FocusInvalidUsername, Component.noop);
 
-        modalStory.send(WhitelistDialogMessage.InputChanged({ value: " @Alice " }));
-        modalStory.send(WhitelistDialogMessage.SubmitRequested());
-        expect(modalStory.model.submitting).toBe(true);
+        modalStory.send(WhitelistDialogMessage.ChangedInput({ value: " @Alice " }));
+        modalStory.send(WhitelistDialogMessage.SubmittedForm());
+        expect(modalStory.model.phase).toEqual(
+          WhitelistDialogPhase.Open({ entered: false, submitting: true }),
+        );
         modalStory.keepPending(SubmitWhitelistHandle);
-        modalStory.send(WhitelistDialogMessage.SubmitRequested());
+        modalStory.send(WhitelistDialogMessage.SubmittedForm());
         expect(modalStory.pending).toHaveLength(1);
         modalStory.resolve(
           SubmitWhitelistHandle,
-          WhitelistDialogMessage.SubmitCompleted({ result: "added" }),
+          WhitelistDialogMessage.CompletedSubmit({ result: "added" }),
         );
-        expect(modalStory.model.open).toBe(false);
+        expect(modalStory.model.phase).toEqual(WhitelistDialogPhase.Closing());
         modalStory.resolve(RestoreOverlayFocus, Component.noop);
-        modalStory.resolve(WaitModalExit, WhitelistDialogMessage.ExitElapsed());
+        modalStory.resolve(WaitModalExit, WhitelistDialogMessage.ElapsedExit());
         modalStory.resolve(ScheduleModalDismissed, Component.noop);
-        expect(modalStory.model.closing).toBe(false);
+        expect(modalStory.model.phase).toEqual(WhitelistDialogPhase.Closed());
 
-        modalStory.send(WhitelistDialogMessage.DialogSettled({ open: false }));
+        modalStory.send(WhitelistDialogMessage.SettledDialog({ open: false }));
         modalStory.resolve(ScheduleModalDismissed, Component.noop);
-        modalStory.send(WhitelistDialogMessage.DialogSettled({ open: true }));
-        modalStory.send(WhitelistDialogMessage.CloseRequested());
-        modalStory.send(WhitelistDialogMessage.CloseRequested());
+        modalStory.send(WhitelistDialogMessage.SettledDialog({ open: true }));
+        modalStory.send(WhitelistDialogMessage.DismissedDialog());
+        modalStory.send(WhitelistDialogMessage.DismissedDialog());
 
         const play = yield* HtmlPlay.make(WhitelistDialog, {
           theme: "light",

@@ -3,7 +3,7 @@ import { HtmlCommand } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
 import { describe, expect, test } from "bun:test";
 import { Locator, Story, TestHost } from "@effect/ui/testing";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Option } from "effect";
 
 import {
   CloudPane,
@@ -52,8 +52,8 @@ describe("CloudPane Story", () => {
           SyncCloudNow,
           CloudPaneMessage.CompletedSyncNow({
             synced: true,
-            blocked: { lastSyncAt: 50_000, pendingCount: 0 },
-            whitelist: { lastSyncAt: 50_000, pendingCount: 0 },
+            blocked: Option.some({ lastSyncAt: 50_000, pendingCount: 0 }),
+            whitelist: Option.some({ lastSyncAt: 50_000, pendingCount: 0 }),
             nowMs: 50_000,
           }),
         );
@@ -65,8 +65,8 @@ describe("CloudPane Story", () => {
           SyncCloudNow,
           CloudPaneMessage.CompletedSyncNow({
             synced: false,
-            blocked: null,
-            whitelist: null,
+            blocked: Option.none(),
+            whitelist: Option.none(),
             nowMs: 51_000,
           }),
         );
@@ -95,7 +95,7 @@ describe("CloudPane Story", () => {
         expect(story.model.wipeOpen).toBe(true);
 
         story.resolve(WipeCloudData, CloudPaneMessage.FailedWipe({ message: "network" }));
-        expect(story.model.wipeError).toBe("Wipe failed: network");
+        expect(story.model.wipeError).toEqual(Option.some("Wipe failed: network"));
 
         story.send(CloudPaneMessage.ClickedConfirmWipe());
         story.resolve(WipeCloudData, CloudPaneMessage.CompletedWipe({ pendingCount: 5 }));

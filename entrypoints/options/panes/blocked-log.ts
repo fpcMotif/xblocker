@@ -1,4 +1,4 @@
-import { Command, Component, Renderer, UiSchema } from "@effect/ui";
+import { Command, Component, Renderer, UiSchema, UiStruct } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import {
   Button,
@@ -8,7 +8,7 @@ import {
   VirtualListScrollTarget,
 } from "@effect/ui-kit";
 import * as stylex from "@stylexjs/stylex";
-import { Duration, Effect, Option, Schema } from "effect";
+import { Array, Duration, Effect, Option, Result, Schema } from "effect";
 
 import type { BlockedAccount } from "../../../packages/storage/blocked-merge";
 import { cx } from "../../lib/cx";
@@ -46,21 +46,25 @@ export const BlockedLogRowSchema = Schema.Struct({
 export type BlockedLogRow = typeof BlockedLogRowSchema.Type;
 
 export function primaryActionKind(account: BlockedAccount): "block" | "mute" {
-  for (let i = account.actions.length - 1; i >= 0; i--) {
-    const kind = account.actions[i]?.kind;
-    if (kind === "block" || kind === "mute") return kind;
-  }
-  return account.muteCount > 0 && account.blockCount === 0 ? "mute" : "block";
+  const maybeAction = Array.findLast(
+    account.actions,
+    (action) => action.kind === "block" || action.kind === "mute",
+  );
+  return Option.match(maybeAction, {
+    onNone: () => (account.muteCount > 0 && account.blockCount === 0 ? "mute" : "block"),
+    onSome: (action) => (action.kind === "block" ? "block" : "mute"),
+  });
 }
 
 export function primaryActionSource(account: BlockedAccount): RowSource {
-  for (let i = account.actions.length - 1; i >= 0; i--) {
-    const action = account.actions[i];
-    if (action?.kind === "block" || action?.kind === "mute") {
-      return action.source === "auto" ? "auto" : "manual";
-    }
-  }
-  return "manual";
+  const maybeAction = Array.findLast(
+    account.actions,
+    (action) => action.kind === "block" || action.kind === "mute",
+  );
+  return Option.match(maybeAction, {
+    onNone: () => "manual",
+    onSome: (action) => (action.source === "auto" ? "auto" : "manual"),
+  });
 }
 
 export function computeSyncStatus(
@@ -89,16 +93,14 @@ export function buildBlockedLogRows(
   pendingKeys: ReadonlySet<string>,
   cloudEnabled: boolean,
 ): ReadonlyArray<BlockedLogRow> {
-  return accounts
-    .map((account) => ({
-      handle: account.handle,
-      handleLower: account.handle.toLowerCase(),
-      lastActionAt: account.lastActionAt,
-      action: primaryActionKind(account),
-      source: primaryActionSource(account),
-      sync: computeSyncStatus(account.key, pendingKeys, cloudEnabled),
-    }))
-    .toSorted((a, b) => b.lastActionAt - a.lastActionAt);
+  return Array.map(accounts, (account) => ({
+    handle: account.handle,
+    handleLower: account.handle.toLowerCase(),
+    lastActionAt: account.lastActionAt,
+    action: primaryActionKind(account),
+    source: primaryActionSource(account),
+    sync: computeSyncStatus(account.key, pendingKeys, cloudEnabled),
+  })).toSorted((a, b) => b.lastActionAt - a.lastActionAt);
 }
 
 const ROW_GRID = "minmax(0, 1.6fr) 116px 72px 96px";
@@ -155,7 +157,7 @@ export const ExportBlockedLog = Command.make(
     Effect.sync(() => {
       downloadJson(
         "xblocker-blocked-log.json",
-        rows.map((row) => ({
+        Array.map(rows, (row) => ({
           handle: row.handle,
           action: row.action,
           source: row.source,
@@ -184,7 +186,7 @@ const BlockedLogModelSchema = Schema.Struct({
 type BlockedLogModel = typeof BlockedLogModelSchema.Type;
 
 function filterRows(model: BlockedLogModel): ReadonlyArray<BlockedLogRow> {
-  return model.rows.filter((row) => {
+  return Array.filter(model.rows, (row) => {
     if (model.actionFilter !== "all" && row.action !== model.actionFilter) return false;
     if (model.syncFilter !== "all" && row.sync !== model.syncFilter) return false;
     if (model.sourceFilter !== "all" && row.source !== model.sourceFilter) return false;
@@ -197,37 +199,191 @@ function clampFocus(index: number, count: number): number {
   return count === 0 ? 0 : Math.min(Math.max(index, 0), count - 1);
 }
 
-function renderChipGroup<T extends string>(
+function renderFilterGroup<T extends string>(
   h: Html.H<typeof BlockedLogMessage.Type>,
-  label: string,
-  options: ReadonlyArray<readonly [T, string]>,
-  active: T,
-  onSelect: (value: T) => typeof BlockedLogMessage.Type,
+  params: {
+    readonly label: string;
+    readonly options: ReadonlyArray<readonly [T, string]>;
+    readonly active: T;
+    readonly onSelect: (value: T) => typeof BlockedLogMessage.Type;
+  },
 ) {
   return h.div
     .class(cx(stylex.props(styles.chipGroup), "xb-opt-chip-group"))
-    .attrs({ role: "group", "aria-label": label })
+    .attrs({ role: "group", "aria-label": params.label })
     .children(
-      ...options.map(([value, text]) =>
-        Button(h, { onPress: onSelect(value) })
+      ...Array.map(params.options, ([value, text]) =>
+        Button(h, { onPress: params.onSelect(value) })
           .key(value)
           .class(cx(stylex.props(styles.chip), "xb-opt-chip"))
-          .attr("aria-pressed", String(value === active))
+          .attr("aria-pressed", String(value === params.active))
           .children(text),
       ),
     );
 }
 
+const SYNC_LABELS: globalThis.Record<RowSyncStatus, string> = {
+  synced: "Synced",
+  pending: "Pending",
+  local: "Local",
+};
+
+const SYNC_DOTS: globalThis.Record<
+  RowSyncStatus,
+  typeof styles.syncDotSynced | typeof styles.syncDotPending | typeof styles.syncDotLocal
+> = {
+  synced: styles.syncDotSynced,
+  pending: styles.syncDotPending,
+  local: styles.syncDotLocal,
+};
+
+function renderBlockedLogEmpty(h: Html.H<typeof BlockedLogMessage.Type>, hasRows: boolean) {
+  return h.div
+    .class(cx(stylex.props(shellStyles.empty), "xb-opt-empty"))
+    .children(
+      h.p(hasRows ? "No accounts match these filters." : "No blocked accounts yet."),
+      h.p(
+        hasRows
+          ? "Try a different search or filter."
+          : "Bulk actions from the reply rail will populate this log.",
+      ),
+    );
+}
+
+function renderBlockedLogTable(
+  h: Html.H<typeof BlockedLogMessage.Type>,
+  model: BlockedLogModel,
+  filtered: ReadonlyArray<BlockedLogRow>,
+) {
+  const rowKeys = Array.map(filtered, (row, idx) => `${row.handle}:${row.lastActionAt}:${idx}`);
+  return h.div
+    .class(cx(stylex.props(styles.table), "xb-opt-table"))
+    .attrs({ role: "table", "aria-label": "Blocked log" })
+    .children(
+      h.div
+        .class(cx(stylex.props(styles.tableHead), "xb-opt-table-head"))
+        .style({ gridTemplateColumns: ROW_GRID })
+        .attr("role", "row")
+        .children(
+          ...Array.map(["Handle", "Action", "When", "Sync"] as const, (label) =>
+            h.span.attr("role", "columnheader").children(label),
+          ),
+        ),
+      VirtualList(h, {
+        key: "blocked-log-vlist",
+        props: {
+          keys: rowKeys,
+          itemSize: BLOCKED_LOG_ROW_HEIGHT,
+          initialCount: 20,
+          measure: false,
+          trackScroll: true,
+          scrollTo: model.scrollTo,
+        },
+        onEmit: (event) =>
+          VirtualListEvents.match(event, {
+            Scrolled: ({ offset }) => BlockedLogMessage.ScrolledViewport({ offset }),
+          }),
+        view: (vl) =>
+          vl
+            .viewport(
+              vl.list(
+                h.div
+                  .ref(ScrollContainerRef)
+                  .class(cx(stylex.props(styles.tableScroll), "xb-opt-table-scroll"))
+                  .attr("role", "rowgroup")
+                  .on(
+                    "keydown",
+                    (event) => {
+                      if (event.alt || event.ctrl || event.meta) return undefined;
+                      if (event.key === "ArrowDown" || event.key === "j") {
+                        return BlockedLogMessage.PressedNavigationKey({ delta: 1 });
+                      }
+                      if (event.key === "ArrowUp" || event.key === "k") {
+                        return BlockedLogMessage.PressedNavigationKey({ delta: -1 });
+                      }
+                      return undefined;
+                    },
+                    { preventDefault: true },
+                  ),
+              ),
+            )
+            .children(
+              Array.filterMap(vl.items, (index) => {
+                const maybePair = Option.all([
+                  Array.get(filtered, index),
+                  Array.get(rowKeys, index),
+                ]);
+                if (Option.isNone(maybePair)) return Result.failVoid;
+                const [row, rowKey] = maybePair.value;
+                const actionText = row.action === "block" ? "Block" : "Mute";
+                const syncText = SYNC_LABELS[row.sync];
+                const toneDot =
+                  row.action === "block" ? styles.toneDotDanger : styles.toneDotWarning;
+                const syncDot = SYNC_DOTS[row.sync];
+                return Result.succeed(
+                  vl
+                    .item({
+                      element: h.div
+                        .key(rowKey)
+                        .class(cx(stylex.props(styles.tableRow), "xb-opt-table-row"))
+                        .style({ gridTemplateColumns: ROW_GRID })
+                        .attrs({
+                          role: "row",
+                          tabindex: index === model.focusedIndex ? "0" : "-1",
+                        }),
+                      index,
+                    })
+                    .children(
+                      h.span
+                        .class(cx(stylex.props(styles.cellHandle), "xb-opt-cell-handle"))
+                        .attr("role", "cell")
+                        .children(`@${row.handle}`),
+                      h.span
+                        .class(cx(stylex.props(styles.cellAction), "xb-opt-cell-action"))
+                        .attr("role", "cell")
+                        .children(
+                          h.span
+                            .class(cx(stylex.props(styles.toneDot, toneDot), "xb-opt-tone-dot"))
+                            .attr("data-tone", row.action === "block" ? "danger" : "warning"),
+                          h.span(actionText),
+                          row.source === "auto"
+                            ? h.span
+                                .class(cx(stylex.props(styles.tag), "xb-opt-tag"))
+                                .attr("title", "Auto-blocked by the Bot Sentry spam classifier")
+                                .children("Auto")
+                            : undefined,
+                        ),
+                      h.span
+                        .class(cx(stylex.props(styles.cellWhen), "xb-opt-cell-when"))
+                        .attrs({
+                          role: "cell",
+                          title: new Date(row.lastActionAt).toLocaleString(),
+                        })
+                        .children(formatRelativeShort(model.nowMs - row.lastActionAt)),
+                      h.span
+                        .class(cx(stylex.props(styles.cellAction), "xb-opt-cell-action"))
+                        .attr("role", "cell")
+                        .children(
+                          h.span
+                            .class(cx(stylex.props(styles.syncDot, syncDot), "xb-opt-sync-dot"))
+                            .attr("data-sync", row.sync),
+                          h.span(syncText),
+                        ),
+                    ),
+                );
+              }),
+            ),
+      }),
+    );
+}
+
 function filteredLogPatch(
-  model: typeof BlockedLogModelSchema.Type,
+  model: BlockedLogModel,
   patch: Partial<
-    Pick<
-      typeof BlockedLogModelSchema.Type,
-      "searchQuery" | "actionFilter" | "syncFilter" | "sourceFilter"
-    >
+    Pick<BlockedLogModel, "searchQuery" | "actionFilter" | "syncFilter" | "sourceFilter">
   >,
 ) {
-  const count = filterRows({ ...model, ...patch }).length;
+  const count = filterRows(UiStruct.evolve(model, patch)).length;
   return {
     ...patch,
     focusedIndex: clampFocus(model.focusedIndex, count),
@@ -272,7 +428,7 @@ export const BlockedLogPane = Html.component({
       ScrolledViewport: ({ offset }) => $.evolve({ showJumpTop: offset > JUMP_TO_TOP_THRESHOLD }),
       PressedNavigationKey: ({ delta }) => {
         const filtered = filterRows($.model);
-        if (filtered.length === 0) return $.model;
+        if (Array.isReadonlyArrayEmpty(filtered)) return $.model;
         const clamped = clampFocus($.model.focusedIndex + delta, filtered.length);
         const nextSeq = $.model.scrollSeq + 1;
         return $.evolve({
@@ -300,155 +456,11 @@ export const BlockedLogPane = Html.component({
     }),
   view: (h, model) => {
     const filtered = filterRows(model);
-    const rowKeys = filtered.map((row, idx) => `${row.handle}:${row.lastActionAt}:${idx}`);
-
-    const bodySection =
-      filtered.length === 0
-        ? h.div
-            .class(cx(stylex.props(shellStyles.empty), "xb-opt-empty"))
-            .children(
-              h.p(
-                model.rows.length === 0
-                  ? "No blocked accounts yet."
-                  : "No accounts match these filters.",
-              ),
-              h.p(
-                model.rows.length === 0
-                  ? "Bulk actions from the reply rail will populate this log."
-                  : "Try a different search or filter.",
-              ),
-            )
-        : h.div
-            .class(cx(stylex.props(styles.table), "xb-opt-table"))
-            .attrs({ role: "table", "aria-label": "Blocked log" })
-            .children(
-              h.div
-                .class(cx(stylex.props(styles.tableHead), "xb-opt-table-head"))
-                .style({ gridTemplateColumns: ROW_GRID })
-                .attr("role", "row")
-                .children(
-                  ...(["Handle", "Action", "When", "Sync"] as const).map((label) =>
-                    h.span.attr("role", "columnheader").children(label),
-                  ),
-                ),
-              VirtualList(h, {
-                key: "blocked-log-vlist",
-                props: {
-                  keys: rowKeys,
-                  itemSize: BLOCKED_LOG_ROW_HEIGHT,
-                  initialCount: 20,
-                  measure: false,
-                  trackScroll: true,
-                  scrollTo: model.scrollTo,
-                },
-                onEmit: (event) =>
-                  VirtualListEvents.match(event, {
-                    Scrolled: ({ offset }) => BlockedLogMessage.ScrolledViewport({ offset }),
-                  }),
-                view: (vl) =>
-                  vl
-                    .viewport(
-                      vl.list(
-                        h.div
-                          .ref(ScrollContainerRef)
-                          .class(cx(stylex.props(styles.tableScroll), "xb-opt-table-scroll"))
-                          .attr("role", "rowgroup")
-                          .on(
-                            "keydown",
-                            (event) => {
-                              if (event.alt || event.ctrl || event.meta) return undefined;
-                              const delta =
-                                event.key === "ArrowDown" || event.key === "j"
-                                  ? 1
-                                  : event.key === "ArrowUp" || event.key === "k"
-                                    ? -1
-                                    : 0;
-                              return delta === 0
-                                ? undefined
-                                : BlockedLogMessage.PressedNavigationKey({ delta });
-                            },
-                            { preventDefault: true },
-                          ),
-                      ),
-                    )
-                    .children(
-                      vl.items.map((index) => {
-                        const row = filtered[index]!;
-                        const actionText = row.action === "block" ? "Block" : "Mute";
-                        const syncText =
-                          row.sync === "synced"
-                            ? "Synced"
-                            : row.sync === "pending"
-                              ? "Pending"
-                              : "Local";
-                        const toneDot =
-                          row.action === "block" ? styles.toneDotDanger : styles.toneDotWarning;
-                        const syncDot =
-                          row.sync === "synced"
-                            ? styles.syncDotSynced
-                            : row.sync === "pending"
-                              ? styles.syncDotPending
-                              : styles.syncDotLocal;
-                        return vl
-                          .item({
-                            element: h.div
-                              .key(rowKeys[index]!)
-                              .class(cx(stylex.props(styles.tableRow), "xb-opt-table-row"))
-                              .style({ gridTemplateColumns: ROW_GRID })
-                              .attrs({
-                                role: "row",
-                                tabindex: index === model.focusedIndex ? "0" : "-1",
-                              }),
-                            index,
-                          })
-                          .children(
-                            h.span
-                              .class(cx(stylex.props(styles.cellHandle), "xb-opt-cell-handle"))
-                              .attr("role", "cell")
-                              .children(`@${row.handle}`),
-                            h.span
-                              .class(cx(stylex.props(styles.cellAction), "xb-opt-cell-action"))
-                              .attr("role", "cell")
-                              .children(
-                                h.span
-                                  .class(
-                                    cx(stylex.props(styles.toneDot, toneDot), "xb-opt-tone-dot"),
-                                  )
-                                  .attr("data-tone", row.action === "block" ? "danger" : "warning"),
-                                h.span(actionText),
-                                row.source === "auto"
-                                  ? h.span
-                                      .class(cx(stylex.props(styles.tag), "xb-opt-tag"))
-                                      .attr(
-                                        "title",
-                                        "Auto-blocked by the Bot Sentry spam classifier",
-                                      )
-                                      .children("Auto")
-                                  : undefined,
-                              ),
-                            h.span
-                              .class(cx(stylex.props(styles.cellWhen), "xb-opt-cell-when"))
-                              .attrs({
-                                role: "cell",
-                                title: new Date(row.lastActionAt).toLocaleString(),
-                              })
-                              .children(formatRelativeShort(model.nowMs - row.lastActionAt)),
-                            h.span
-                              .class(cx(stylex.props(styles.cellAction), "xb-opt-cell-action"))
-                              .attr("role", "cell")
-                              .children(
-                                h.span
-                                  .class(
-                                    cx(stylex.props(styles.syncDot, syncDot), "xb-opt-sync-dot"),
-                                  )
-                                  .attr("data-sync", row.sync),
-                                h.span(syncText),
-                              ),
-                          );
-                      }),
-                    ),
-              }),
-            );
+    const hasRows = Array.isReadonlyArrayNonEmpty(model.rows);
+    const bodySection = Array.match(filtered, {
+      onEmpty: () => renderBlockedLogEmpty(h, hasRows),
+      onNonEmpty: (items) => renderBlockedLogTable(h, model, items),
+    });
 
     const countNoun = ` ${filtered.length === 1 ? "account" : "accounts"}`;
 
@@ -472,40 +484,37 @@ export const BlockedLogPane = Html.component({
             placeholder: "Search handle",
             "aria-label": "Search blocked log",
           }),
-        renderChipGroup<ActionFilter>(
-          h,
-          "Filter by action",
-          [
+        renderFilterGroup<ActionFilter>(h, {
+          label: "Filter by action",
+          options: [
             ["all", "All"],
             ["block", "Block"],
             ["mute", "Mute"],
           ],
-          model.actionFilter,
-          (value) => BlockedLogMessage.SelectedActionFilter({ value }),
-        ),
-        renderChipGroup<SyncFilter>(
-          h,
-          "Filter by sync status",
-          [
+          active: model.actionFilter,
+          onSelect: (value) => BlockedLogMessage.SelectedActionFilter({ value }),
+        }),
+        renderFilterGroup<SyncFilter>(h, {
+          label: "Filter by sync status",
+          options: [
             ["all", "All"],
             ["synced", "Synced"],
             ["pending", "Pending"],
             ["local", "Local"],
           ],
-          model.syncFilter,
-          (value) => BlockedLogMessage.SelectedSyncFilter({ value }),
-        ),
-        renderChipGroup<SourceFilter>(
-          h,
-          "Filter by source",
-          [
+          active: model.syncFilter,
+          onSelect: (value) => BlockedLogMessage.SelectedSyncFilter({ value }),
+        }),
+        renderFilterGroup<SourceFilter>(h, {
+          label: "Filter by source",
+          options: [
             ["all", "All"],
             ["auto", "Auto"],
             ["manual", "Manual"],
           ],
-          model.sourceFilter,
-          (value) => BlockedLogMessage.SelectedSourceFilter({ value }),
-        ),
+          active: model.sourceFilter,
+          onSelect: (value) => BlockedLogMessage.SelectedSourceFilter({ value }),
+        }),
         h.div.class(cx(stylex.props(styles.toolbarSpacer), "xb-opt-toolbar-spacer")),
         Button(h, { onPress: BlockedLogMessage.ClickedExport() })
           .class(cx(stylex.props(styles.btn, styles.btnSecondary), "xb-opt-btn"))

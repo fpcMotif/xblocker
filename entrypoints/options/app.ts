@@ -1,7 +1,7 @@
 import { Command, Component, Head, Mount, Router, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import * as stylex from "@stylexjs/stylex";
-import { Context, Effect, Layer, Queue, Schema, Stream } from "effect";
+import { Array, Context, Effect, Layer, Option, Queue, Schema, Stream } from "effect";
 
 import { CloudSyncService } from "../lib/cloud-sync-service";
 import { cx } from "../lib/cx";
@@ -33,40 +33,25 @@ export const OptionsRouteIdSchema = Schema.Literals([
   "whitelist",
 ]);
 
-export const OptionsPaneDataSchema = Schema.Union([
-  Schema.Struct({
-    _tag: Schema.Literal("general"),
-    settings: SettingsSchema,
-  }),
-  Schema.Struct({
-    _tag: Schema.Literal("whitelist"),
-    entries: Schema.Array(Schema.String),
-    confirmRequired: Schema.Boolean,
-  }),
-  Schema.Struct({
-    _tag: Schema.Literal("blocked-log"),
-    rows: Schema.Array(BlockedLogRowSchema),
-    nowMs: Schema.Number,
-  }),
-  Schema.Struct({
-    _tag: Schema.Literal("cloud"),
+export const OptionsPaneData = UiSchema.TaggedEnum({
+  general: { settings: SettingsSchema },
+  whitelist: { entries: Schema.Array(Schema.String), confirmRequired: Schema.Boolean },
+  "blocked-log": { rows: Schema.Array(BlockedLogRowSchema), nowMs: Schema.Number },
+  cloud: {
     configured: Schema.Boolean,
     enabled: Schema.Boolean,
     blocked: CloudCollectionDisplaySchema,
     whitelist: CloudCollectionDisplaySchema,
     nowMs: Schema.Number,
-  }),
-  Schema.Struct({
-    _tag: Schema.Literal("about"),
-    version: Schema.NullOr(Schema.String),
-  }),
-]);
-
-export type OptionsPaneData = typeof OptionsPaneDataSchema.Type;
+  },
+  about: { version: Schema.Option(Schema.String) },
+});
+export const OptionsPaneDataSchema = OptionsPaneData;
+export type OptionsPaneData = typeof OptionsPaneData.Type;
 
 export interface OptionsAppClockShape {
   readonly now: () => number;
-  readonly readVersion: () => string | null;
+  readonly readVersion: () => Option.Option<string>;
 }
 
 export class OptionsAppClockService extends Context.Service<
@@ -76,7 +61,9 @@ export class OptionsAppClockService extends Context.Service<
   static makeLayer(partial?: Partial<OptionsAppClockShape>): Layer.Layer<OptionsAppClockService> {
     return Layer.succeed(OptionsAppClockService, {
       now: partial?.now ?? (() => Date.now()),
-      readVersion: partial?.readVersion ?? (() => chrome.runtime?.getManifest?.().version ?? null),
+      readVersion:
+        partial?.readVersion ??
+        (() => Option.fromNullishOr(chrome.runtime?.getManifest?.().version)),
     });
   }
 
@@ -85,8 +72,13 @@ export class OptionsAppClockService extends Context.Service<
 
 export function routeIdFromHash(hash: string | undefined): OptionsRouteId {
   const raw = (hash ?? "").replace(/^#\/?/, "");
-  const match = OPTIONS_ROUTES.find((entry) => entry.id === raw);
-  return match ? match.id : "general";
+  return Option.match(
+    Array.findFirst(OPTIONS_ROUTES, (entry) => entry.id === raw),
+    {
+      onNone: () => "general",
+      onSome: (entry) => entry.id,
+    },
+  );
 }
 
 export function loadPaneDataFrom(
@@ -95,67 +87,57 @@ export function loadPaneDataFrom(
   cloud: CloudSyncService["Service"],
   clock: OptionsAppClockShape,
 ) {
-  return Effect.gen(function* () {
-    switch (routeId) {
-      case "general": {
-        const settings = yield* storage.readSettings;
-        return { _tag: "general" as const, settings };
-      }
-      case "whitelist": {
-        const [entries, settings] = yield* Effect.all([storage.getWhitelist, storage.readSettings]);
-        return {
-          _tag: "whitelist" as const,
+  const loaders: globalThis.Record<OptionsRouteId, () => Effect.Effect<OptionsPaneData, Error>> = {
+    general: () =>
+      Effect.map(storage.readSettings, (settings) => OptionsPaneData.general({ settings })),
+    whitelist: () =>
+      Effect.map(Effect.all([storage.getWhitelist, storage.readSettings]), ([entries, settings]) =>
+        OptionsPaneData.whitelist({
           entries,
           confirmRequired: settings.confirmDestructiveActions,
-        };
-      }
-      case "blocked-log": {
+        }),
+      ),
+    "blocked-log": () =>
+      Effect.gen(function* () {
         const [accounts, pending, cloudEnabled] = yield* Effect.all([
           storage.listBlockedAccounts,
           storage.pendingBlockedOutbox,
           storage.readCloudBackupEnabled,
         ]);
-        const pendingKeys = new Set(pending.map((item) => item.accountKey));
-        return {
-          _tag: "blocked-log" as const,
+        const pendingKeys = new Set(Array.map(pending, (item) => item.accountKey));
+        return OptionsPaneData["blocked-log"]({
           rows: buildBlockedLogRows(accounts, pendingKeys, cloudEnabled),
           nowMs: clock.now(),
-        };
-      }
-      case "cloud": {
+        });
+      }),
+    cloud: () =>
+      Effect.gen(function* () {
         const configured = yield* cloud.isBuildConfigured;
         if (!configured) {
-          return {
-            _tag: "cloud" as const,
+          return OptionsPaneData.cloud({
             configured: false,
             enabled: false,
             blocked: { pendingCount: 0 },
             whitelist: { pendingCount: 0 },
             nowMs: clock.now(),
-          };
+          });
         }
         const [enabled, blocked, whitelist] = yield* Effect.all([
           storage.readCloudBackupEnabled,
           cloud.readDisplayState("blocked"),
           cloud.readDisplayState("whitelist"),
         ]);
-        return {
-          _tag: "cloud" as const,
+        return OptionsPaneData.cloud({
           configured: true,
           enabled,
           blocked: toCloudCollectionDisplay(blocked),
           whitelist: toCloudCollectionDisplay(whitelist),
           nowMs: clock.now(),
-        };
-      }
-      case "about":
-      default:
-        return {
-          _tag: "about" as const,
-          version: clock.readVersion(),
-        };
-    }
-  });
+        });
+      }),
+    about: () => Effect.sync(() => OptionsPaneData.about({ version: clock.readVersion() })),
+  };
+  return loaders[routeId]();
 }
 
 export function loadPaneData(routeId: OptionsRouteId) {
@@ -237,9 +219,9 @@ const SyncHashMount = Mount.make(
 
 const OptionsPropsSchema = Schema.Struct({
   initialRouteId: OptionsRouteIdSchema,
-  initialPane: Schema.NullOr(OptionsPaneDataSchema),
+  initialPane: Schema.Option(OptionsPaneDataSchema),
   initialError: Schema.Boolean,
-  version: Schema.NullOr(Schema.String),
+  version: Schema.Option(Schema.String),
 });
 
 export type OptionsAppProps = typeof OptionsPropsSchema.Type;
@@ -247,11 +229,11 @@ export type OptionsAppProps = typeof OptionsPropsSchema.Type;
 const OptionsModelSchema = Schema.Struct({
   route: OptionsRoute,
   activeRouteId: OptionsRouteIdSchema,
-  pane: Schema.NullOr(OptionsPaneDataSchema),
+  pane: Schema.Option(OptionsPaneDataSchema),
   loadError: Schema.Boolean,
   paneSeq: Schema.Number,
   enterSeq: Schema.Number,
-  version: Schema.NullOr(Schema.String),
+  version: Schema.Option(Schema.String),
 });
 
 function hashchangeSubscription() {
@@ -277,7 +259,7 @@ function hashchangeSubscription() {
 
 function renderActivePane(
   h: Html.H<typeof OptionsMessage.Type>,
-  pane: OptionsPaneData | null,
+  maybePane: Option.Option<OptionsPaneData>,
   paneSeq: number,
   activeRouteId: OptionsRouteId,
   loadError: boolean,
@@ -292,34 +274,84 @@ function renderActivePane(
         .children("Try again"),
     );
   }
-  if (!pane) return undefined;
+  return Option.match(maybePane, {
+    onNone: () => undefined,
+    onSome: (pane) => {
+      const key = `${pane._tag}-${paneSeq}`;
+      return OptionsPaneData.match(pane, {
+        general: (p) => GeneralPane(h, { key, props: { initialSettings: p.settings } }),
+        whitelist: (p) =>
+          WhitelistPane(h, {
+            key,
+            props: { initialEntries: p.entries, confirmRequired: p.confirmRequired },
+          }),
+        "blocked-log": (p) => BlockedLogPane(h, { key, props: { rows: p.rows, nowMs: p.nowMs } }),
+        cloud: (p) =>
+          CloudPane(h, {
+            key,
+            props: {
+              configured: p.configured,
+              initialEnabled: p.enabled,
+              initialBlocked: p.blocked,
+              initialWhitelist: p.whitelist,
+              nowMs: p.nowMs,
+            },
+          }),
+        about: (p) => AboutPane(h, { version: p.version }),
+      });
+    },
+  });
+}
 
-  const key = `${pane._tag}-${paneSeq}`;
-  switch (pane._tag) {
-    case "general":
-      return GeneralPane(h, { key, props: { initialSettings: pane.settings } });
-    case "whitelist":
-      return WhitelistPane(h, {
-        key,
-        props: { initialEntries: pane.entries, confirmRequired: pane.confirmRequired },
-      });
-    case "blocked-log":
-      return BlockedLogPane(h, { key, props: { rows: pane.rows, nowMs: pane.nowMs } });
-    case "cloud":
-      return CloudPane(h, {
-        key,
-        props: {
-          configured: pane.configured,
-          initialEnabled: pane.enabled,
-          initialBlocked: pane.blocked,
-          initialWhitelist: pane.whitelist,
-          nowMs: pane.nowMs,
-        },
-      });
-    case "about":
-    default:
-      return AboutPane(h, { version: pane.version });
-  }
+function renderSidebarRail(
+  h: Html.H<typeof OptionsMessage.Type>,
+  activeRouteId: OptionsRouteId,
+  maybeVersion: Option.Option<string>,
+) {
+  const maybeActiveIndex = Array.findFirstIndex(
+    OPTIONS_ROUTES,
+    (entry) => entry.id === activeRouteId,
+  );
+  const activeIndex = Option.isSome(maybeActiveIndex) ? maybeActiveIndex.value : 0;
+  return h.aside.class(cx(stylex.props(styles.rail), "xb-opt-rail")).children(
+    h.div
+      .class(cx(stylex.props(styles.brand), "xb-opt-brand"))
+      .children(
+        h.span
+          .class(cx(stylex.props(styles.brandMark), "xb-opt-brand-mark"))
+          .children(renderUiIcon(h, "shield", 14)),
+        h.span.class(cx(stylex.props(styles.brandName), "xb-opt-brand-name")).children("XBlocker"),
+      ),
+    h.nav
+      .class(cx(stylex.props(styles.nav), "xb-opt-nav"))
+      .attr("aria-label", "Settings sections")
+      .children(
+        h.span
+          .class(cx(stylex.props(styles.navIndicator), "xb-opt-nav-indicator"))
+          .attr("aria-hidden", "true")
+          .style({ transform: `translateY(${activeIndex * 38}px)` }),
+        ...OPTIONS_ROUTES.map((entry) => {
+          const active = entry.id === activeRouteId;
+          return h.a
+            .key(entry.id)
+            .class(
+              cx(stylex.props(styles.navItem, active && styles.navItemActive), "xb-opt-nav-item"),
+            )
+            .attrs({
+              href: `#${entry.id}`,
+              "data-route": entry.id,
+              "aria-current": active ? "page" : undefined,
+            })
+            .on("click", () => OptionsMessage.ClickedNavItem({ routeId: entry.id }), {
+              preventDefault: true,
+            })
+            .children(renderUiIcon(h, entry.icon, 18), h.span(entry.label));
+        }),
+      ),
+    h.div
+      .class(cx(stylex.props(styles.version), "xb-opt-version"))
+      .children(Option.match(maybeVersion, { onNone: () => "", onSome: (v) => `v${v}` })),
+  );
 }
 
 export const OptionsApp = Html.component({
@@ -383,7 +415,7 @@ export const OptionsApp = Html.component({
         routeId !== $.model.activeRouteId
           ? $.model
           : $.evolve({
-              pane,
+              pane: Option.some(pane),
               loadError: false,
               paneSeq: $.model.paneSeq + 1,
             }),
@@ -391,7 +423,7 @@ export const OptionsApp = Html.component({
         routeId !== $.model.activeRouteId
           ? $.model
           : $.evolve({
-              pane: null,
+              pane: Option.none(),
               loadError: true,
               paneSeq: $.model.paneSeq + 1,
             }),
@@ -403,64 +435,18 @@ export const OptionsApp = Html.component({
     ),
     hashchangeSubscription(),
   ],
-  view: (h, model) => {
-    const activeIndex = OPTIONS_ROUTES.findIndex((entry) => entry.id === model.activeRouteId);
-
-    return h.div
+  view: (h, model) =>
+    h.div
       .class(cx(stylex.props(styles.root), "xb-opt-root"))
       .attr("data-xb-surface", "options")
       .onMount(SyncHashMount({ routeId: model.activeRouteId, seq: model.enterSeq }))
       .children(
-        h.aside.class(cx(stylex.props(styles.rail), "xb-opt-rail")).children(
-          h.div
-            .class(cx(stylex.props(styles.brand), "xb-opt-brand"))
-            .children(
-              h.span
-                .class(cx(stylex.props(styles.brandMark), "xb-opt-brand-mark"))
-                .children(renderUiIcon(h, "shield", 14)),
-              h.span
-                .class(cx(stylex.props(styles.brandName), "xb-opt-brand-name"))
-                .children("XBlocker"),
-            ),
-          h.nav
-            .class(cx(stylex.props(styles.nav), "xb-opt-nav"))
-            .attr("aria-label", "Settings sections")
-            .children(
-              h.span
-                .class(cx(stylex.props(styles.navIndicator), "xb-opt-nav-indicator"))
-                .attr("aria-hidden", "true")
-                .style({ transform: `translateY(${Math.max(0, activeIndex) * 38}px)` }),
-              ...OPTIONS_ROUTES.map((entry) => {
-                const active = entry.id === model.activeRouteId;
-                return h.a
-                  .key(entry.id)
-                  .class(
-                    cx(
-                      stylex.props(styles.navItem, active && styles.navItemActive),
-                      "xb-opt-nav-item",
-                    ),
-                  )
-                  .attrs({
-                    href: `#${entry.id}`,
-                    "data-route": entry.id,
-                    "aria-current": active ? "page" : undefined,
-                  })
-                  .on("click", () => OptionsMessage.ClickedNavItem({ routeId: entry.id }), {
-                    preventDefault: true,
-                  })
-                  .children(renderUiIcon(h, entry.icon, 18), h.span(entry.label));
-              }),
-            ),
-          h.div
-            .class(cx(stylex.props(styles.version), "xb-opt-version"))
-            .children(model.version ? `v${model.version}` : ""),
-        ),
+        renderSidebarRail(h, model.activeRouteId, model.version),
         h.main
           .class(cx(stylex.props(styles.content), "xb-opt-content"))
           .onMount(PaneEnterMount({ seq: model.enterSeq }))
           .children(
             renderActivePane(h, model.pane, model.paneSeq, model.activeRouteId, model.loadError),
           ),
-      );
-  },
+      ),
 });

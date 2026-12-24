@@ -1,5 +1,5 @@
 import { Html } from "@effect/ui/html";
-import { Effect, Layer, Queue, Stream } from "effect";
+import { Effect, Layer, Option, Queue, Stream } from "effect";
 
 import {
   CloudSyncService,
@@ -87,7 +87,7 @@ export function makeFakeStorageService(options: FakeStorageOptions = {}) {
         cloudEnabled = enabled;
         writtenCloudEnabled.push(enabled);
       }),
-    readDockPosition: Effect.sync(() => dockPosition),
+    readDockPosition: Effect.sync(() => Option.fromNullishOr(dockPosition)),
     writeDockPosition: (position) =>
       Effect.sync(() => {
         dockPosition = position;

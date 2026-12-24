@@ -20,13 +20,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Locator, Story, TestHost } from "@effect/ui/testing";
 import { HtmlPlay } from "@effect/ui/html/testing";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
 import { unmountOverlays } from "../../entrypoints/content/overlays.ts";
 import {
   OpenRailSettings,
   OpenRailWhitelist,
+  RailBatchPhase,
   RefreshRailCounts,
   ReplyRail,
   ReplyRailActionsService,
@@ -706,8 +707,8 @@ describe("ReplyRailComponent Story, Play, and #52 scoped teardown", () => {
     const actionsLayer = Layer.succeed(ReplyRailActionsService, {
       runBatch: (kind) =>
         Stream.make(
-          ReplyRailMessage.BatchProgressUpdated({ progress: { done: 1, total: 2 } }),
-          ReplyRailMessage.BatchCompleted({
+          ReplyRailMessage.UpdatedBatchProgress({ progress: Option.some({ done: 1, total: 2 }) }),
+          ReplyRailMessage.CompletedBatch({
             kind,
             outcome: "ok",
             confirmed: 2,
@@ -739,21 +740,30 @@ describe("ReplyRailComponent Story, Play, and #52 scoped teardown", () => {
       Effect.gen(function* () {
         const story = yield* Story.make(ReplyRailComponent, {});
         story.send(ReplyRailMessage.ClickedBatch({ kind: "block" }));
-        expect(story.model.activeBatch).toBe("block");
+        expect(story.model.batchPhase).toEqual(
+          RailBatchPhase.Running({ kind: "block", progress: Option.none() }),
+        );
 
         story.keepPending(RunRailBatch);
         story.send(ReplyRailMessage.ClickedBatch({ kind: "mute" }));
-        expect(story.model.activeBatch).toBe("block");
-
-        story.next(
-          RunRailBatch,
-          ReplyRailMessage.BatchProgressUpdated({ progress: { done: 1, total: 2 } }),
+        expect(story.model.batchPhase).toEqual(
+          RailBatchPhase.Running({ kind: "block", progress: Option.none() }),
         );
-        expect(story.model.progress).toEqual({ done: 1, total: 2 });
 
         story.next(
           RunRailBatch,
-          ReplyRailMessage.BatchCompleted({
+          ReplyRailMessage.UpdatedBatchProgress({ progress: Option.some({ done: 1, total: 2 }) }),
+        );
+        expect(story.model.batchPhase).toEqual(
+          RailBatchPhase.Running({
+            kind: "block",
+            progress: Option.some({ done: 1, total: 2 }),
+          }),
+        );
+
+        story.next(
+          RunRailBatch,
+          ReplyRailMessage.CompletedBatch({
             kind: "block",
             outcome: "ok",
             confirmed: 2,
@@ -765,18 +775,18 @@ describe("ReplyRailComponent Story, Play, and #52 scoped teardown", () => {
         expect(story.model.blockedCount).toBe(2);
         expect(story.model.blockState).toBe("success");
 
-        story.resolve(WaitRailFeedbackReset, ReplyRailMessage.FeedbackReset({ target: "block" }));
-        story.resolve(RefreshRailCounts, ReplyRailMessage.ReplyCountsLoaded({ count: 0 }));
+        story.resolve(WaitRailFeedbackReset, ReplyRailMessage.ResetFeedback({ target: "block" }));
+        story.resolve(RefreshRailCounts, ReplyRailMessage.LoadedReplyCounts({ count: 0 }));
         expect(story.model.blockState).toBe("idle");
 
         story.send(ReplyRailMessage.ClickedWhitelist());
         story.keepPending(OpenRailWhitelist);
         story.send(ReplyRailMessage.ClickedWhitelist());
-        story.resolve(OpenRailWhitelist, ReplyRailMessage.WhitelistOpened());
+        story.resolve(OpenRailWhitelist, ReplyRailMessage.OpenedWhitelist());
         expect(story.model.whitelistState).toBe("success");
         story.resolve(
           WaitRailFeedbackReset,
-          ReplyRailMessage.FeedbackReset({ target: "whitelist" }),
+          ReplyRailMessage.ResetFeedback({ target: "whitelist" }),
         );
         expect(story.model.whitelistState).toBe("idle");
 
@@ -784,15 +794,15 @@ describe("ReplyRailComponent Story, Play, and #52 scoped teardown", () => {
         story.send(ReplyRailMessage.ClickedSettings());
         story.keepPending(OpenRailSettings);
         story.send(ReplyRailMessage.ClickedSettings());
-        story.resolve(OpenRailSettings, ReplyRailMessage.SettingsCompleted({ ok: false }));
+        story.resolve(OpenRailSettings, ReplyRailMessage.CompletedSettings({ ok: false }));
         expect(story.model.settingsState).toBe("error");
         story.resolve(
           WaitRailFeedbackReset,
-          ReplyRailMessage.FeedbackReset({ target: "settings" }),
+          ReplyRailMessage.ResetFeedback({ target: "settings" }),
         );
         expect(story.model.settingsState).toBe("idle");
 
-        story.send(ReplyRailMessage.FeedbackReset({ target: "mute" }));
+        story.send(ReplyRailMessage.ResetFeedback({ target: "mute" }));
         expect(story.model.muteState).toBe("idle");
 
         const play = yield* HtmlPlay.make(ReplyRailComponent, {});

@@ -1,5 +1,5 @@
 import { BrowserHost, BrowserRouter } from "@effect/ui/html";
-import { Effect, Layer, Scope } from "effect";
+import { Effect, Layer, Option, Scope } from "effect";
 
 import type { CloudSyncDeps } from "../../packages/sync/cloud-session";
 import { CloudSyncService } from "../lib/cloud-sync-service";
@@ -49,8 +49,8 @@ export async function renderOptions(
       const version = clock.readVersion();
       const loaded = yield* loadPaneData(initialRouteId).pipe(
         Effect.match({
-          onSuccess: (pane) => ({ pane, loadError: false }),
-          onFailure: () => ({ pane: null, loadError: true }),
+          onSuccess: (pane) => ({ pane: Option.some(pane), loadError: false }),
+          onFailure: () => ({ pane: Option.none(), loadError: true }),
         }),
       );
       return {

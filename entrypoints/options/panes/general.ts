@@ -1,4 +1,4 @@
-import { Command, Subscription, UiSchema } from "@effect/ui";
+import { Command, Subscription, UiSchema, UiStruct } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Input, Switch } from "@effect/ui-kit";
 import * as stylex from "@stylexjs/stylex";
@@ -91,14 +91,16 @@ export const GeneralPane = Html.component({
   update: ($, message) =>
     GeneralMessage.match(message, {
       ToggledSetting: ({ key, checked }) => {
-        const nextSettings = { ...$.model.settings, [key]: checked };
+        const nextSettings = UiStruct.evolve($.model.settings, {
+          [key]: checked,
+        } as globalThis.Partial<globalThis.Record<BooleanSettingKey, boolean>>);
         return $.evolve({ settings: nextSettings }).run(
           SaveGeneralSettings.make({ settings: nextSettings }),
         );
       },
       UpdatedMaxReplies: ({ raw }) => {
         const clamped = clampMaxReplies(raw);
-        const nextSettings = { ...$.model.settings, maxReplies: clamped };
+        const nextSettings = UiStruct.evolve($.model.settings, { maxReplies: clamped });
         return $.evolve({ settings: nextSettings }).run(
           SaveGeneralSettings.make({ settings: nextSettings }),
         );

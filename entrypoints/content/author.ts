@@ -1,3 +1,4 @@
+// traits-ignore-file prefer-effect-array-helpers: Non-Effect DOM helper module with no Effect imports.
 // DOM author-extraction heuristics, plus the Discover-more reply-region boundary. Split
 // out of actions.ts — moved verbatim, kept as one module because both concerns read the
 // same reply <article> markup: extraction resolves who a reply is from, the boundary

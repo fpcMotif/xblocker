@@ -17,6 +17,7 @@ import {
   PopupMessage,
   RunAutoSync,
   RunManualSync,
+  SyncPhase,
 } from "../../entrypoints/popup/app.ts";
 import {
   mountPopupIfPresent,
@@ -491,8 +492,7 @@ describe("popup settings toggles", () => {
       story.expectExact(RunAutoSync.make({ cloudBackupEnabled: true }));
       story.send(PopupMessage.ClickedManualSync());
       story.expectExact(RunAutoSync.make({ cloudBackupEnabled: true }), RunManualSync.make());
-      expect(story.model.manualSyncing).toBe(true);
-      expect(story.model.syncState).toBe("syncing");
+      expect(story.model.syncPhase).toEqual(SyncPhase.Syncing({ manual: true }));
 
       story.send(PopupMessage.ClickedManualSync());
       story.send(PopupMessage.ResolvedAutoUnconfigured());
@@ -500,21 +500,20 @@ describe("popup settings toggles", () => {
       story.send(PopupMessage.StartedAutoSync());
       story.send(PopupMessage.CompletedAutoSync({ state: "idle", detail: "Stale" }));
       story.send(PopupMessage.FailedAutoSync());
-      expect(story.model.syncState).toBe("syncing");
+      expect(story.model.syncPhase).toEqual(SyncPhase.Syncing({ manual: true }));
 
       story.resolve(
         RunManualSync,
         PopupMessage.CompletedManualSync({ state: "idle", detail: "OK" }),
       );
-      expect(story.model.manualSyncing).toBe(false);
-      expect(story.model.syncState).toBe("idle");
+      expect(story.model.syncPhase).toEqual(SyncPhase.Idle({ detail: "OK" }));
 
       story.send(PopupMessage.CompletedAutoSync({ state: "syncing", detail: "" }));
-      expect(story.model.syncState).toBe("idle");
+      expect(story.model.syncPhase).toEqual(SyncPhase.Idle({ detail: "OK" }));
       story.send(PopupMessage.FailedAutoSync());
-      expect(story.model.syncState).toBe("error");
+      expect(story.model.syncPhase).toEqual(SyncPhase.Error());
       story.resolve(RunAutoSync, PopupMessage.ResolvedAutoOff());
-      expect(story.model.syncState).toBe("off");
+      expect(story.model.syncPhase).toEqual(SyncPhase.Off());
     }).pipe(Effect.scoped, Effect.runSync);
 
     const failAutoLayer = Layer.succeed(CloudSyncService, {

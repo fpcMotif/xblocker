@@ -1,3 +1,5 @@
+import { Array, Result } from "effect";
+
 // The Spam Classifier: the Bot Sentry's pure detection brain. Given an account's text
 // (display name, handle, reply body) it returns a verdict — whether to treat the account as
 // a spam bot, a numeric score, and which rules fired. No DOM, no network, no storage: the
@@ -218,7 +220,7 @@ export function classify(input: AccountText): Verdict {
 
   // Each tier is (rules, per-hit weight); one shared fold keeps strong and weak from
   // drifting apart. Strong rules come first so `matched` reads strong-before-weak.
-  const tiers: Array<[Array<[RuleId, boolean]>, number]> = [
+  const tiers: globalThis.Array<[globalThis.Array<[RuleId, boolean]>, number]> = [
     [
       [
         ["escort-strong", hasEscortToken(nameAndBody)],
@@ -236,16 +238,13 @@ export function classify(input: AccountText): Verdict {
     ],
   ];
 
-  const matched: RuleId[] = [];
-  let score = 0;
-  for (const [rules, weight] of tiers) {
-    for (const [id, hit] of rules) {
-      if (hit) {
-        matched.push(id);
-        score += weight;
-      }
-    }
-  }
+  const hits = Array.flatMap(tiers, ([rules, weight]) =>
+    Array.filterMap(rules, ([id, hit]) =>
+      hit ? Result.succeed([id, weight] as const) : Result.failVoid,
+    ),
+  );
+  const matched = Array.map(hits, ([id]) => id);
+  const score = Array.reduce(hits, 0, (sum, [, weight]) => sum + weight);
 
   return { block: score >= BLOCK_THRESHOLD, score, matched };
 }

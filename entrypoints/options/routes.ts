@@ -1,4 +1,5 @@
 import { Route } from "@effect/ui";
+import { Array, Option } from "effect";
 
 import type { UiIconType } from "../lib/ui-icons";
 
@@ -27,26 +28,23 @@ export const OPTIONS_ROUTES: ReadonlyArray<{
   { id: "about", label: "About", icon: "info" },
 ];
 
+const routeBuilders: globalThis.Record<OptionsRouteId, () => OptionsRouteValue> = {
+  general: OptionsRoute.general,
+  whitelist: OptionsRoute.whitelist,
+  "blocked-log": OptionsRoute["blocked-log"],
+  cloud: OptionsRoute.cloud,
+  about: OptionsRoute.about,
+};
+
 export function routeIdFromRoute(route: OptionsRouteValue): OptionsRouteId {
-  return route._tag === "fallback" ? "general" : route._tag;
+  return OptionsRoute.guards.fallback(route) ? "general" : route._tag;
 }
 
 export function routeFromId(id: OptionsRouteId): OptionsRouteValue {
-  switch (id) {
-    case "general":
-      return OptionsRoute.general();
-    case "whitelist":
-      return OptionsRoute.whitelist();
-    case "blocked-log":
-      return OptionsRoute["blocked-log"]();
-    case "cloud":
-      return OptionsRoute.cloud();
-    case "about":
-    default:
-      return OptionsRoute.about();
-  }
+  return routeBuilders[id]();
 }
 
 export function labelForRouteId(id: OptionsRouteId): string {
-  return OPTIONS_ROUTES.find((entry) => entry.id === id)?.label ?? "General";
+  const maybeRoute = Array.findFirst(OPTIONS_ROUTES, (entry) => entry.id === id);
+  return Option.isSome(maybeRoute) ? maybeRoute.value.label : "General";
 }

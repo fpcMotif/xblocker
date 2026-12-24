@@ -1,8 +1,8 @@
-import { Command, Subscription, UiSchema } from "@effect/ui";
+import { Command, Subscription, UiSchema, UiStruct } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Button, Switch } from "@effect/ui-kit";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Layer, Queue, Schema, Stream } from "effect";
+import { Effect, Exit, Layer, Queue, Schema, Stream } from "effect";
 
 import { CloudSyncService } from "../lib/cloud-sync-service";
 import { cx } from "../lib/cx";
@@ -134,7 +134,7 @@ export class RunAutoSync extends Command.Service<RunAutoSync>()("xblocker/popup/
                   },
                 }),
               );
-              if (exit._tag === "Success") {
+              if (Exit.isSuccess(exit)) {
                 Queue.offerUnsafe(
                   queue,
                   PopupMessage.CompletedAutoSync({
@@ -160,31 +160,34 @@ export const PopupCommandLayers = Layer.mergeAll(
   RunAutoSync.layer,
 );
 
+export const SyncPhase = UiSchema.TaggedEnum({
+  Unconfigured: {},
+  Off: {},
+  Idle: { detail: Schema.String },
+  Syncing: { manual: Schema.Boolean },
+  Error: {},
+});
+export type SyncPhase = typeof SyncPhase.Type;
+
+const STATIC_SYNC_PHASES: globalThis.Record<Exclude<SyncRowState, "idle">, SyncPhase> = {
+  unconfigured: SyncPhase.Unconfigured(),
+  off: SyncPhase.Off(),
+  syncing: SyncPhase.Syncing({ manual: false }),
+  error: SyncPhase.Error(),
+};
+
+function syncPhaseForRowState(state: SyncRowState, detail: string): SyncPhase {
+  return state === "idle" ? SyncPhase.Idle({ detail }) : STATIC_SYNC_PHASES[state];
+}
+
 const PopupModelSchema = Schema.Struct({
   blocked: Schema.Number,
   muted: Schema.Number,
   whitelistCount: Schema.Number,
   settings: SettingsSchema,
-  syncState: SyncRowStateSchema,
-  syncDetail: Schema.String,
+  syncPhase: SyncPhase,
   idleDetail: Schema.String,
-  manualSyncing: Schema.Boolean,
 });
-
-function syncRowCopy(state: SyncRowState, idleDetail: string): { title: string; detail: string } {
-  switch (state) {
-    case "unconfigured":
-      return { title: "Cloud backup", detail: "Not configured for this build." };
-    case "off":
-      return { title: "Backup off", detail: "Lists stay on this device." };
-    case "syncing":
-      return { title: "Backup on", detail: "Syncing…" };
-    case "error":
-      return { title: "Backup on", detail: "Sync failed. Try again." };
-    default:
-      return { title: "Backup on", detail: idleDetail };
-  }
-}
 
 const PopupDef = Html.component({
   name: "PopupApp",
@@ -193,6 +196,12 @@ const PopupDef = Html.component({
   message: PopupMessage,
 });
 
+const STAT_TICK_STYLES = {
+  danger: styles.statTickDanger,
+  warning: styles.statTickWarning,
+  success: styles.statTickSuccess,
+} as const;
+
 function renderStatCell(
   h: Html.H<typeof PopupMessage.Type>,
   label: string,
@@ -200,12 +209,7 @@ function renderStatCell(
   value: number,
   hero: boolean,
 ) {
-  const tickToneStyle =
-    tone === "danger"
-      ? styles.statTickDanger
-      : tone === "warning"
-        ? styles.statTickWarning
-        : styles.statTickSuccess;
+  const tickToneStyle = STAT_TICK_STYLES[tone];
 
   return h.div
     .class(
@@ -258,32 +262,57 @@ function renderToggleRow(
   });
 }
 
-function renderSyncRow(
-  h: Html.H<typeof PopupMessage.Type>,
-  state: SyncRowState,
-  idleDetail: string,
-) {
-  const copy = syncRowCopy(state, idleDetail);
-  const busy = state === "syncing";
+function renderSyncActionButton(h: Html.H<typeof PopupMessage.Type>, busy: boolean) {
+  return Button(h, {
+    props: { disabled: busy },
+    onPress: PopupMessage.ClickedManualSync(),
+  })
+    .key("sync-button")
+    .class(cx(stylex.props(styles.syncButton), "xb-sync-button"))
+    .children(
+      renderUiIcon(h, "loading", 12).style({ display: busy ? "block" : "none" }),
+      h.span(busy ? "Syncing…" : "Sync now"),
+    );
+}
 
-  const actionContent =
-    state === "idle" || state === "syncing" || state === "error"
-      ? Button(h, {
-          props: { disabled: busy },
-          onPress: PopupMessage.ClickedManualSync(),
-        })
-          .key("sync-button")
-          .class(cx(stylex.props(styles.syncButton), "xb-sync-button"))
-          .children(
-            renderUiIcon(h, "loading", 12).style({ display: busy ? "block" : "none" }),
-            h.span(busy ? "Syncing…" : "Sync now"),
-          )
-      : state === "unconfigured"
-        ? h.span.class(cx(stylex.props(styles.syncNote), "xb-sync-note")).children("Not configured")
-        : Button(h, { onPress: PopupMessage.ClickedOpenSettings() })
-            .key("turn-on-link")
-            .class(cx(stylex.props(styles.ghostLink), "xb-ghost-link"))
-            .children("Turn on in settings");
+function renderSyncRow(h: Html.H<typeof PopupMessage.Type>, syncPhase: SyncPhase) {
+  const display = SyncPhase.match(syncPhase, {
+    Unconfigured: () => ({
+      state: "unconfigured" as const,
+      title: "Cloud backup",
+      detail: "Not configured for this build.",
+      actionContent: h.span
+        .class(cx(stylex.props(styles.syncNote), "xb-sync-note"))
+        .children("Not configured"),
+    }),
+    Off: () => ({
+      state: "off" as const,
+      title: "Backup off",
+      detail: "Lists stay on this device.",
+      actionContent: Button(h, { onPress: PopupMessage.ClickedOpenSettings() })
+        .key("turn-on-link")
+        .class(cx(stylex.props(styles.ghostLink), "xb-ghost-link"))
+        .children("Turn on in settings"),
+    }),
+    Idle: ({ detail }) => ({
+      state: "idle" as const,
+      title: "Backup on",
+      detail,
+      actionContent: renderSyncActionButton(h, false),
+    }),
+    Syncing: () => ({
+      state: "syncing" as const,
+      title: "Backup on",
+      detail: "Syncing…",
+      actionContent: renderSyncActionButton(h, true),
+    }),
+    Error: () => ({
+      state: "error" as const,
+      title: "Backup on",
+      detail: "Sync failed. Try again.",
+      actionContent: renderSyncActionButton(h, false),
+    }),
+  });
 
   return h.div
     .class(cx(stylex.props(styles.card, styles.syncRow), "xb-region", "xb-sync-row"))
@@ -291,19 +320,23 @@ function renderSyncRow(
       h.div.class(cx(stylex.props(styles.syncLeft), "xb-sync-left")).children(
         h.span.class(cx(stylex.props(styles.telltale), "xb-telltale")).attrs({
           "aria-hidden": "true",
-          "data-state": state,
+          "data-state": display.state,
         }),
         h.div
           .class(cx(stylex.props(styles.syncCopy), "xb-sync-copy"))
           .attrs({ "aria-live": "polite", "aria-atomic": "true" })
           .children(
-            h.span.class(cx(stylex.props(styles.syncTitle), "xb-sync-title")).children(copy.title),
+            h.span
+              .class(cx(stylex.props(styles.syncTitle), "xb-sync-title"))
+              .children(display.title),
             h.span
               .class(cx(stylex.props(styles.syncDetail), "xb-sync-detail"))
-              .children(copy.detail),
+              .children(display.detail),
           ),
       ),
-      h.div.class(cx(stylex.props(styles.syncAction), "xb-sync-action")).children(actionContent),
+      h.div
+        .class(cx(stylex.props(styles.syncAction), "xb-sync-action"))
+        .children(display.actionContent),
     );
 }
 
@@ -314,68 +347,61 @@ export const PopupApp = PopupDef.make({
       muted: $.props.muted,
       whitelistCount: $.props.whitelistCount,
       settings: $.props.settings,
-      syncState: $.props.cloudBackupEnabled ? "idle" : "off",
-      syncDetail: "Never synced.",
+      syncPhase: $.props.cloudBackupEnabled
+        ? SyncPhase.Idle({ detail: "Never synced." })
+        : SyncPhase.Off(),
       idleDetail: "Never synced.",
-      manualSyncing: false,
     }).run(RunAutoSync.make({ cloudBackupEnabled: $.props.cloudBackupEnabled })),
-  update: ($, message) =>
-    PopupMessage.match(message, {
+  update: ($, message) => {
+    const manualSyncing = SyncPhase.is("Syncing")($.model.syncPhase) && $.model.syncPhase.manual;
+
+    return PopupMessage.match(message, {
       ReceivedBlockedStats: ({ blocked, muted }) => $.evolve({ blocked, muted }),
       ReceivedWhitelistCount: ({ count }) => $.evolve({ whitelistCount: count }),
       ToggledProtectWhitelist: ({ checked }) => {
-        const nextSettings = { ...$.model.settings, protectWhitelist: checked };
+        const nextSettings = UiStruct.evolve($.model.settings, { protectWhitelist: checked });
         return $.evolve({ settings: nextSettings }).run(
           SavePopupSettings.make({ settings: nextSettings }),
         );
       },
       ToggledConfirmDestructive: ({ checked }) => {
-        const nextSettings = { ...$.model.settings, confirmDestructiveActions: checked };
+        const nextSettings = UiStruct.evolve($.model.settings, {
+          confirmDestructiveActions: checked,
+        });
         return $.evolve({ settings: nextSettings }).run(
           SavePopupSettings.make({ settings: nextSettings }),
         );
       },
       ClickedManualSync: () =>
-        $.model.manualSyncing
+        manualSyncing
           ? $.model
-          : $.evolve({
-              syncState: "syncing",
-              syncDetail: "",
-              manualSyncing: true,
-            }).run(RunManualSync.make()),
+          : $.evolve({ syncPhase: SyncPhase.Syncing({ manual: true }) }).run(RunManualSync.make()),
       CompletedManualSync: ({ state, detail }) =>
         $.evolve({
-          syncState: state,
-          syncDetail: detail,
+          syncPhase: syncPhaseForRowState(state, detail),
           idleDetail: detail,
-          manualSyncing: false,
         }),
       SkippedManualSync: () =>
         $.evolve({
-          syncState: "idle",
-          syncDetail: $.model.idleDetail,
-          manualSyncing: false,
+          syncPhase: SyncPhase.Idle({ detail: $.model.idleDetail }),
         }),
       FailedManualSync: () =>
         $.evolve({
-          syncState: "error",
-          syncDetail: "",
-          manualSyncing: false,
+          syncPhase: SyncPhase.Error(),
         }),
       ResolvedAutoUnconfigured: () =>
-        $.model.manualSyncing ? $.model : $.evolve({ syncState: "unconfigured", syncDetail: "" }),
-      ResolvedAutoOff: () =>
-        $.model.manualSyncing ? $.model : $.evolve({ syncState: "off", syncDetail: "" }),
+        manualSyncing ? $.model : $.evolve({ syncPhase: SyncPhase.Unconfigured() }),
+      ResolvedAutoOff: () => (manualSyncing ? $.model : $.evolve({ syncPhase: SyncPhase.Off() })),
       StartedAutoSync: () =>
-        $.model.manualSyncing ? $.model : $.evolve({ syncState: "syncing", syncDetail: "" }),
+        manualSyncing ? $.model : $.evolve({ syncPhase: SyncPhase.Syncing({ manual: false }) }),
       CompletedAutoSync: ({ state, detail }) =>
-        $.model.manualSyncing || state === "syncing"
+        manualSyncing || state === "syncing"
           ? $.model
-          : $.evolve({ syncState: state, syncDetail: detail, idleDetail: detail }),
-      FailedAutoSync: () =>
-        $.model.manualSyncing ? $.model : $.evolve({ syncState: "error", syncDetail: "" }),
+          : $.evolve({ syncPhase: syncPhaseForRowState(state, detail), idleDetail: detail }),
+      FailedAutoSync: () => (manualSyncing ? $.model : $.evolve({ syncPhase: SyncPhase.Error() })),
       ClickedOpenSettings: () => $.set($.model).run(OpenOptionsPage.make()),
-    }),
+    });
+  },
   subscriptions: () => [
     Subscription.make(
       "blocked-stats",
@@ -443,7 +469,7 @@ export const PopupApp = PopupDef.make({
                 (checked) => PopupMessage.ToggledConfirmDestructive({ checked }),
               ),
             ),
-          renderSyncRow(h, model.syncState, model.syncDetail),
+          renderSyncRow(h, model.syncPhase),
         ),
         h.footer.class(cx(stylex.props(styles.footer), "xb-footer")).children(
           Button(h, { onPress: PopupMessage.ClickedOpenSettings() })

@@ -2,7 +2,7 @@ import { Router } from "@effect/ui";
 import { HtmlPlay } from "@effect/ui/html/testing";
 import { Locator, Story, TestHost } from "@effect/ui/testing";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Option } from "effect";
 
 import { LiveNumberClockService } from "../../entrypoints/lib/live-number-mount.ts";
 import {
@@ -91,8 +91,8 @@ describe("OptionsApp Story and Play", () => {
       Effect.gen(function* () {
         const story = yield* Story.make(OptionsApp, {
           initialRouteId: "general",
-          initialPane: {
-            _tag: "general",
+          initialPane: Option.some({
+            _tag: "general" as const,
             settings: {
               protectWhitelist: true,
               protectThreadAuthor: true,
@@ -102,9 +102,9 @@ describe("OptionsApp Story and Play", () => {
               maxReplies: 50,
               autoBlockSpam: false,
             },
-          },
+          }),
           initialError: false,
-          version: "1.2.3",
+          version: Option.some("1.2.3"),
         });
 
         story.send(OptionsMessage.ClickedNavItem({ routeId: "general" }));
@@ -117,10 +117,10 @@ describe("OptionsApp Story and Play", () => {
         story.send(
           OptionsMessage.LoadedPane({
             routeId: "general",
-            pane: { _tag: "about", version: "0" },
+            pane: { _tag: "about", version: Option.some("0") },
           }),
         );
-        expect(story.model.pane?._tag).toBe("general");
+        expect(Option.map(story.model.pane, (p) => p._tag)).toEqual(Option.some("general"));
 
         story.resolve(
           LoadOptionsPane,
@@ -129,7 +129,7 @@ describe("OptionsApp Story and Play", () => {
             pane: { _tag: "whitelist", entries: ["alice"], confirmRequired: true },
           }),
         );
-        expect(story.model.pane?._tag).toBe("whitelist");
+        expect(Option.map(story.model.pane, (p) => p._tag)).toEqual(Option.some("whitelist"));
 
         story.send(OptionsMessage.HashChanged({ routeId: "about" }));
         story.resolve(Router.Push, "navigated");
@@ -141,7 +141,7 @@ describe("OptionsApp Story and Play", () => {
           LoadOptionsPane,
           OptionsMessage.LoadedPane({
             routeId: "about",
-            pane: { _tag: "about", version: "1.2.3" },
+            pane: { _tag: "about", version: Option.some("1.2.3") },
           }),
         );
         expect(story.model.loadError).toBe(false);
@@ -224,9 +224,9 @@ describe("OptionsApp Story and Play", () => {
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(OptionsApp, {
           initialRouteId: "about",
-          initialPane: null,
+          initialPane: Option.none(),
           initialError: false,
-          version: null,
+          version: Option.none(),
         });
         yield* play.expect(Locator.text("XBlocker")).toExist();
         const router = yield* Router.Router;

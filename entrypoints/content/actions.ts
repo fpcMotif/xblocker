@@ -1,3 +1,4 @@
+// traits-ignore-file represent-missing-lookups-explicitly: Non-Effect imperative DOM and X API module whose callers expect Promise<BatchSummary | null> and DOM string | null.
 import { blockedStore } from "../../packages/storage/blocked-store";
 import type { BlockSource } from "../../packages/storage/blocked-merge";
 import { normalizeUsername, readSettings } from "../../packages/storage/settings";

@@ -3,7 +3,7 @@ import { HtmlCommand } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
 import { Locator, Story, TestHost } from "@effect/ui/testing";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
 
 import { renderOptions, unmountOptions } from "../../entrypoints/options/main.ts";
@@ -82,7 +82,7 @@ describe("WhitelistPane Story", () => {
           AddWhitelistHandle,
           WhitelistMessage.CompletedAdd({ raw: "  ", result: "invalid" }),
         );
-        expect(story.model.addError).toBe("Not a valid handle.");
+        expect(story.model.addError).toEqual(Option.some("Not a valid handle."));
 
         story.send(WhitelistMessage.UpdatedAddDraft({ value: "charlie" }));
         story.send(WhitelistMessage.SubmittedAdd());
@@ -102,14 +102,14 @@ describe("WhitelistPane Story", () => {
           AddWhitelistHandle,
           WhitelistMessage.CompletedAdd({ raw: "alice", result: "exists" }),
         );
-        expect(story.model.addError).toBe("That handle is already whitelisted.");
+        expect(story.model.addError).toEqual(Option.some("That handle is already whitelisted."));
 
         story.send(WhitelistMessage.SubmittedAdd());
         story.resolve(
           AddWhitelistHandle,
           WhitelistMessage.CompletedAdd({ raw: "alice", result: "error" }),
         );
-        expect(story.model.addError).toBe("Something went wrong. Try again.");
+        expect(story.model.addError).toEqual(Option.some("Something went wrong. Try again."));
 
         story.send(WhitelistMessage.UpdatedSearchDraft({ value: " ali " }));
         expect(story.model.searchDraft).toBe(" ali ");
@@ -126,11 +126,11 @@ describe("WhitelistPane Story", () => {
         expect(story.model.scrollTo).toBeUndefined();
 
         story.send(WhitelistMessage.ClickedRemove({ handle: "alice" }));
-        expect(story.model.confirmingHandle).toBe("alice");
+        expect(story.model.confirmingHandle).toEqual(Option.some("alice"));
         story.send(WhitelistMessage.ExpiredConfirm({ handle: "other" }));
-        expect(story.model.confirmingHandle).toBe("alice");
+        expect(story.model.confirmingHandle).toEqual(Option.some("alice"));
         story.send(WhitelistMessage.ExpiredConfirm({ handle: "alice" }));
-        expect(story.model.confirmingHandle).toBeNull();
+        expect(Option.isNone(story.model.confirmingHandle)).toBe(true);
 
         story.send(WhitelistMessage.ClickedRemove({ handle: "alice" }));
         story.send(WhitelistMessage.ClickedRemove({ handle: "alice" }));
@@ -144,21 +144,21 @@ describe("WhitelistPane Story", () => {
         story.expectExact(ExportWhitelistCommand);
         story.resolve(ExportWhitelistCommand, Component.noop);
 
-        story.send(WhitelistMessage.SelectedImportFile({ file: null }));
+        story.send(WhitelistMessage.SelectedImportFile({ file: Option.none() }));
         const validFile = new File(['["dave"]'], "wl.json", { type: "application/json" });
-        story.send(WhitelistMessage.SelectedImportFile({ file: validFile }));
+        story.send(WhitelistMessage.SelectedImportFile({ file: Option.some(validFile) }));
         story.expectExact(ImportWhitelistFile);
         story.resolve(
           ImportWhitelistFile,
           WhitelistMessage.CompletedImport({
             status: { message: "Imported 1, skipped 0 duplicates.", tone: "default" },
-            entries: ["dave", "bob", "charlie", "diana"],
+            entries: Option.some(["dave", "bob", "charlie", "diana"]),
           }),
         );
         story.send(
           WhitelistMessage.CompletedImport({
             status: { message: "Bad", tone: "danger" },
-            entries: null,
+            entries: Option.none(),
           }),
         );
         expect(story.model.entries).toEqual(["dave", "bob", "charlie", "diana"]);
@@ -280,7 +280,7 @@ describe("WhitelistPane HtmlPlay", () => {
         expect(badOutcome).toEqual(
           WhitelistMessage.CompletedImport({
             status: { message: "That file isn't a whitelist export.", tone: "danger" },
-            entries: null,
+            entries: Option.none(),
           }),
         );
 
@@ -290,7 +290,7 @@ describe("WhitelistPane HtmlPlay", () => {
         expect(bigOutcome).toEqual(
           WhitelistMessage.CompletedImport({
             status: { message: WHITELIST_IMPORT_TOO_LARGE_MESSAGE, tone: "danger" },
-            entries: null,
+            entries: Option.none(),
           }),
         );
 

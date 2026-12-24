@@ -1,7 +1,18 @@
 import { Command, Component, Mount, type Renderer, UiSchema } from "@effect/ui";
 import { BrowserHost, Html } from "@effect/ui/html";
 import { Button } from "@effect/ui-kit";
-import { Context, Duration, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect";
+import {
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Queue,
+  Schema,
+  Scope,
+  Stream,
+} from "effect";
 
 import {
   blockReplies,
@@ -62,24 +73,24 @@ export const BatchProgressSchema = Schema.Struct({
 export const ReplyRailMessage = UiSchema.TaggedEnum({
   ClickedBatch: { kind: RailBatchKindSchema },
   ClickedWhitelist: {},
-  WhitelistOpened: {},
+  OpenedWhitelist: {},
   ClickedSettings: {},
-  SettingsCompleted: { ok: Schema.Boolean },
+  CompletedSettings: { ok: Schema.Boolean },
   ExpandedFromPuck: {},
-  FeedbackReset: { target: RailFeedbackTargetSchema },
-  ReplyCountsLoaded: { count: Schema.Number },
-  RefreshCountsRequested: {},
-  LoadDockRequested: {},
-  BlockedIncremented: { by: Schema.Number },
-  BatchProgressUpdated: { progress: Schema.NullOr(BatchProgressSchema) },
-  BatchCompleted: {
+  ResetFeedback: { target: RailFeedbackTargetSchema },
+  LoadedReplyCounts: { count: Schema.Number },
+  RequestedRefreshCounts: {},
+  RequestedLoadDock: {},
+  IncrementedBlocked: { by: Schema.Number },
+  UpdatedBatchProgress: { progress: Schema.Option(BatchProgressSchema) },
+  CompletedBatch: {
     kind: RailBatchKindSchema,
     outcome: Schema.Literals(["ok", "refused", "failed", "aborted"]),
     confirmed: Schema.Number,
     skipped: Schema.Number,
     unconfirmed: Schema.Number,
   },
-  DragFinished: {
+  FinishedDrag: {
     x: Schema.Number,
     y: Schema.Number,
   },
@@ -119,7 +130,7 @@ export class RefreshRailCounts extends Command.Service<RefreshRailCounts>()(
             storage.readSettings,
             actions.countReplies(),
           ]);
-          return ReplyRailMessage.ReplyCountsLoaded({
+          return ReplyRailMessage.LoadedReplyCounts({
             count: Math.min(replyTotal, settings.maxReplies),
           });
         });
@@ -137,9 +148,9 @@ class LoadRailDockPosition extends Command.Service<LoadRailDockPosition>()(
       const actions = yield* ReplyRailActionsService;
       return () =>
         Effect.gen(function* () {
-          const position = yield* storage.readDockPosition;
-          if (position && !actions.isDestroyed()) {
-            actions.applyPosition(position);
+          const maybePosition = yield* storage.readDockPosition;
+          if (Option.isSome(maybePosition) && !actions.isDestroyed()) {
+            actions.applyPosition(maybePosition.value);
           }
         });
     }),
@@ -170,7 +181,7 @@ export class OpenRailWhitelist extends Command.Service<OpenRailWhitelist>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const actions = yield* ReplyRailActionsService;
-      return () => actions.openWhitelist().pipe(Effect.as(ReplyRailMessage.WhitelistOpened()));
+      return () => actions.openWhitelist().pipe(Effect.as(ReplyRailMessage.OpenedWhitelist()));
     }),
   );
 }
@@ -201,7 +212,7 @@ export class OpenRailSettings extends Command.Service<OpenRailSettings>()(
     Effect.gen(function* () {
       const actions = yield* ReplyRailActionsService;
       return () =>
-        actions.openSettings().pipe(Effect.map((ok) => ReplyRailMessage.SettingsCompleted({ ok })));
+        actions.openSettings().pipe(Effect.map((ok) => ReplyRailMessage.CompletedSettings({ ok })));
     }),
   );
 }
@@ -224,7 +235,7 @@ export const WaitRailFeedbackReset = Command.make(
   { args: { target: RailFeedbackTargetSchema } },
   ({ target }) =>
     Effect.sleep(Duration.millis(FEEDBACK_RESET_MS)).pipe(
-      Effect.as(ReplyRailMessage.FeedbackReset({ target })),
+      Effect.as(ReplyRailMessage.ResetFeedback({ target })),
     ),
 );
 
@@ -341,20 +352,141 @@ const RAIL_FEEDBACK_FIELD = {
   settings: "settingsState",
 } as const;
 
+export const RailBatchPhase = UiSchema.TaggedEnum({
+  Idle: {},
+  Running: {
+    kind: RailBatchKindSchema,
+    progress: Schema.Option(BatchProgressSchema),
+  },
+});
+export type RailBatchPhase = typeof RailBatchPhase.Type;
+
+const ReplyRailModelSchema = Schema.Struct({
+  blockedCount: Schema.Number,
+  bumpSeq: Schema.Number,
+  replyCount: Schema.Number,
+  blockState: ActionButtonStateSchema,
+  muteState: ActionButtonStateSchema,
+  whitelistState: ActionButtonStateSchema,
+  settingsState: ActionButtonStateSchema,
+  batchPhase: RailBatchPhase,
+});
+
+type ReplyRailModel = typeof ReplyRailModelSchema.Type;
+
+function renderRailPuck(h: Html.H<ReplyRailMessageType>, model: ReplyRailModel) {
+  const blockedText = String(model.blockedCount);
+  const emptyBlocked = model.blockedCount === 0;
+  return Button(h)
+    .class("xb-puck")
+    .attrs({
+      "data-action": "drag",
+      "aria-label": `XBlocker — ${blockedText} blocked this session`,
+    })
+    .onMount(RailDragMount({ isPuck: true }).pipe(Mount.map(mapDragFinished)))
+    .on(
+      "keydown",
+      (event) =>
+        event.key === "Enter" || event.key === " "
+          ? ReplyRailMessage.ExpandedFromPuck()
+          : undefined,
+      { preventDefault: true },
+    )
+    .children(
+      renderUiIcon(h, "shield", 22),
+      h.span
+        .class("xb-puck-count")
+        .attrs(emptyBlocked ? { hidden: "" } : {})
+        .onMount(BumpOnIncrementMount({ bumpSeq: model.bumpSeq }))
+        .children(blockedText),
+    );
+}
+
+function renderRailFooter(h: Html.H<ReplyRailMessageType>, model: ReplyRailModel) {
+  const blockedText = String(model.blockedCount);
+  const emptyBlocked = model.blockedCount === 0;
+  return h.div.class("xb-rail-footer").children(
+    h.div.class("xb-rail-footer-actions").children(
+      renderUiActionButton(h, {
+        action: "whitelist",
+        icon: "whitelist",
+        label: "Whitelist",
+        state: model.whitelistState,
+        onPress: ReplyRailMessage.ClickedWhitelist(),
+      }),
+      renderUiActionButton(h, {
+        action: "settings",
+        icon: "settings",
+        label: "Open XBlocker settings",
+        state: model.settingsState,
+        onPress: ReplyRailMessage.ClickedSettings(),
+      }),
+    ),
+    h.span
+      .class("xb-session")
+      .attrs({
+        title: "Blocked this session",
+        hidden: emptyBlocked ? "" : undefined,
+      })
+      .children(
+        renderUiIcon(h, "shield", 14),
+        h.span
+          .class("xb-session-count")
+          .onMount(BumpOnIncrementMount({ bumpSeq: model.bumpSeq }))
+          .children(blockedText),
+        "blocked",
+      ),
+    Button(h)
+      .class("xb-btn xb-rail-handle")
+      .attrs({
+        "data-action": "drag",
+        "aria-label": "Move XBlocker rail",
+        title: "Move XBlocker rail",
+      })
+      .onMount(RailDragMount({ isPuck: false }).pipe(Mount.map(mapDragFinished)))
+      .children(renderUiIcon(h, "drag", 16)),
+  );
+}
+
+function renderRailBody(h: Html.H<ReplyRailMessageType>, model: ReplyRailModel) {
+  const progressFor = (kind: RailBatchKind) =>
+    RailBatchPhase.is("Running")(model.batchPhase) && model.batchPhase.kind === kind
+      ? Option.getOrNull(model.batchPhase.progress)
+      : null;
+
+  return h.div.class("xb-rail-body").children(
+    renderUiLabeledButton(h, {
+      action: "block",
+      icon: "block",
+      label: "Block all replies",
+      text: "Block all",
+      variant: "hero",
+      state: model.blockState,
+      count: model.replyCount,
+      disabled: RailBatchPhase.is("Running")(model.batchPhase) && model.batchPhase.kind !== "block",
+      progress: progressFor("block"),
+      onPress: ReplyRailMessage.ClickedBatch({ kind: "block" }),
+    }),
+    renderUiLabeledButton(h, {
+      action: "mute",
+      icon: "mute",
+      label: "Mute all replies",
+      text: "Mute all",
+      variant: "secondary",
+      state: model.muteState,
+      count: model.replyCount,
+      disabled: RailBatchPhase.is("Running")(model.batchPhase) && model.batchPhase.kind !== "mute",
+      progress: progressFor("mute"),
+      onPress: ReplyRailMessage.ClickedBatch({ kind: "mute" }),
+    }),
+    renderRailFooter(h, model),
+  );
+}
+
 export const ReplyRailComponent = Html.component({
   name: "ReplyRailComponent",
   props: ReplyRailPropsSchema,
-  model: Schema.Struct({
-    blockedCount: Schema.Number,
-    bumpSeq: Schema.Number,
-    replyCount: Schema.Number,
-    blockState: ActionButtonStateSchema,
-    muteState: ActionButtonStateSchema,
-    whitelistState: ActionButtonStateSchema,
-    settingsState: ActionButtonStateSchema,
-    activeBatch: Schema.NullOr(RailBatchKindSchema),
-    progress: Schema.NullOr(BatchProgressSchema),
-  }),
+  model: ReplyRailModelSchema,
   message: ReplyRailMessage,
 }).make({
   init: () => ({
@@ -365,8 +497,7 @@ export const ReplyRailComponent = Html.component({
     muteState: "idle" as const,
     whitelistState: "idle" as const,
     settingsState: "idle" as const,
-    activeBatch: null,
-    progress: null,
+    batchPhase: RailBatchPhase.Idle(),
   }),
   update: {
     ClickedBatch: ($, { kind }) => {
@@ -374,18 +505,21 @@ export const ReplyRailComponent = Html.component({
         return $.model;
       }
       return $.evolve({
-        activeBatch: kind,
-        progress: null,
+        batchPhase: RailBatchPhase.Running({ kind, progress: Option.none() }),
         blockState: kind === "block" ? ("busy" as const) : ("idle" as const),
         muteState: kind === "mute" ? ("busy" as const) : ("idle" as const),
       }).run(RunRailBatch.make({ kind }));
     },
-    BatchProgressUpdated: ($, { progress }) => $.evolve({ progress }),
-    BatchCompleted: ($, { kind, outcome, confirmed }) => {
+    UpdatedBatchProgress: ($, { progress }) => {
+      if (!RailBatchPhase.is("Running")($.model.batchPhase)) return $.model;
+      return $.evolve({
+        batchPhase: RailBatchPhase.Running({ kind: $.model.batchPhase.kind, progress }),
+      });
+    },
+    CompletedBatch: ($, { kind, outcome, confirmed }) => {
       if (outcome === "aborted") {
         return $.evolve({
-          activeBatch: null,
-          progress: null,
+          batchPhase: RailBatchPhase.Idle(),
           blockState: "idle" as const,
           muteState: "idle" as const,
         });
@@ -394,8 +528,7 @@ export const ReplyRailComponent = Html.component({
         outcome === "failed" || outcome === "refused" ? ("error" as const) : ("success" as const);
       const addedBlocked = kind === "block" && outcome === "ok" ? confirmed : 0;
       return $.evolve({
-        activeBatch: null,
-        progress: null,
+        batchPhase: RailBatchPhase.Idle(),
         blockedCount: $.model.blockedCount + addedBlocked,
         bumpSeq: addedBlocked > 0 ? $.model.bumpSeq + 1 : $.model.bumpSeq,
         blockState: kind === "block" ? nextState : ("idle" as const),
@@ -408,7 +541,7 @@ export const ReplyRailComponent = Html.component({
       }
       return $.evolve({ whitelistState: "busy" as const }).run(OpenRailWhitelist.make({}));
     },
-    WhitelistOpened: ($) =>
+    OpenedWhitelist: ($) =>
       $.evolve({ whitelistState: "success" as const }).run(
         WaitRailFeedbackReset.make({ target: "whitelist" }),
       ),
@@ -418,122 +551,26 @@ export const ReplyRailComponent = Html.component({
       }
       return $.evolve({ settingsState: "busy" as const }).run(OpenRailSettings.make({}));
     },
-    SettingsCompleted: ($, { ok }) =>
+    CompletedSettings: ($, { ok }) =>
       $.evolve({ settingsState: ok ? ("success" as const) : ("error" as const) }).run(
         WaitRailFeedbackReset.make({ target: "settings" }),
       ),
-    FeedbackReset: ($, { target }) => $.evolve({ [RAIL_FEEDBACK_FIELD[target]]: "idle" as const }),
-    ReplyCountsLoaded: ($, { count }) => $.evolve({ replyCount: count }),
-    RefreshCountsRequested: ($) => $.run(RefreshRailCounts.make({})),
-    LoadDockRequested: ($) => $.run(LoadRailDockPosition.make({})),
-    BlockedIncremented: ($, { by }) =>
+    ResetFeedback: ($, { target }) => $.evolve({ [RAIL_FEEDBACK_FIELD[target]]: "idle" as const }),
+    LoadedReplyCounts: ($, { count }) => $.evolve({ replyCount: count }),
+    RequestedRefreshCounts: ($) => $.run(RefreshRailCounts.make({})),
+    RequestedLoadDock: ($) => $.run(LoadRailDockPosition.make({})),
+    IncrementedBlocked: ($, { by }) =>
       $.evolve({
         blockedCount: $.model.blockedCount + by,
         bumpSeq: by > 0 ? $.model.bumpSeq + 1 : $.model.bumpSeq,
       }),
     ExpandedFromPuck: ($) => $.run(ExpandRailFromPuck.make({})),
-    DragFinished: ($, { x, y }) => $.run(SaveRailDockPosition.make({ x, y })),
+    FinishedDrag: ($, { x, y }) => $.run(SaveRailDockPosition.make({ x, y })),
   },
-  view: (h, model) => {
-    const blockedText = String(model.blockedCount);
-    const emptyBlocked = model.blockedCount === 0;
-    const siblingLocked = model.activeBatch !== null;
-    const blockProgress = model.activeBatch === "block" ? model.progress : null;
-    const muteProgress = model.activeBatch === "mute" ? model.progress : null;
-
-    return h.div.style({ display: "contents" }).children(
-      Button(h)
-        .class("xb-puck")
-        .attrs({
-          "data-action": "drag",
-          "aria-label": `XBlocker — ${blockedText} blocked this session`,
-        })
-        .onMount(RailDragMount({ isPuck: true }).pipe(Mount.map(mapDragFinished)))
-        .on(
-          "keydown",
-          (event) =>
-            event.key === "Enter" || event.key === " "
-              ? ReplyRailMessage.ExpandedFromPuck()
-              : undefined,
-          { preventDefault: true },
-        )
-        .children(
-          renderUiIcon(h, "shield", 22),
-          h.span
-            .class("xb-puck-count")
-            .attrs(emptyBlocked ? { hidden: "" } : {})
-            .onMount(BumpOnIncrementMount({ bumpSeq: model.bumpSeq }))
-            .children(blockedText),
-        ),
-      h.div.class("xb-rail-body").children(
-        renderUiLabeledButton(h, {
-          action: "block",
-          icon: "block",
-          label: "Block all replies",
-          text: "Block all",
-          variant: "hero",
-          state: model.blockState,
-          count: model.replyCount,
-          disabled: siblingLocked && model.activeBatch !== "block",
-          progress: blockProgress,
-          onPress: ReplyRailMessage.ClickedBatch({ kind: "block" }),
-        }),
-        renderUiLabeledButton(h, {
-          action: "mute",
-          icon: "mute",
-          label: "Mute all replies",
-          text: "Mute all",
-          variant: "secondary",
-          state: model.muteState,
-          count: model.replyCount,
-          disabled: siblingLocked && model.activeBatch !== "mute",
-          progress: muteProgress,
-          onPress: ReplyRailMessage.ClickedBatch({ kind: "mute" }),
-        }),
-        h.div.class("xb-rail-footer").children(
-          h.div.class("xb-rail-footer-actions").children(
-            renderUiActionButton(h, {
-              action: "whitelist",
-              icon: "whitelist",
-              label: "Whitelist",
-              state: model.whitelistState,
-              onPress: ReplyRailMessage.ClickedWhitelist(),
-            }),
-            renderUiActionButton(h, {
-              action: "settings",
-              icon: "settings",
-              label: "Open XBlocker settings",
-              state: model.settingsState,
-              onPress: ReplyRailMessage.ClickedSettings(),
-            }),
-          ),
-          h.span
-            .class("xb-session")
-            .attrs({
-              title: "Blocked this session",
-              hidden: emptyBlocked ? "" : undefined,
-            })
-            .children(
-              renderUiIcon(h, "shield", 14),
-              h.span
-                .class("xb-session-count")
-                .onMount(BumpOnIncrementMount({ bumpSeq: model.bumpSeq }))
-                .children(blockedText),
-              "blocked",
-            ),
-          Button(h)
-            .class("xb-btn xb-rail-handle")
-            .attrs({
-              "data-action": "drag",
-              "aria-label": "Move XBlocker rail",
-              title: "Move XBlocker rail",
-            })
-            .onMount(RailDragMount({ isPuck: false }).pipe(Mount.map(mapDragFinished)))
-            .children(renderUiIcon(h, "drag", 16)),
-        ),
-      ),
-    );
-  },
+  view: (h, model) =>
+    h.div
+      .style({ display: "contents" })
+      .children(renderRailPuck(h, model), renderRailBody(h, model)),
 });
 
 export class ReplyRail {
@@ -553,7 +590,11 @@ export class ReplyRail {
   private resizeRafId: number | null = null;
   private destroyed = false;
   private readonly scope: Scope.Closeable;
-  private readonly uiRoot: Renderer.Root<unknown, ReplyRailMessageType, Record<string, never>>;
+  private readonly uiRoot: Renderer.Root<
+    unknown,
+    ReplyRailMessageType,
+    globalThis.Record<string, never>
+  >;
   private readonly isBatchRunning: () => boolean;
 
   constructor(options: ReplyRailOptions = {}) {
@@ -610,7 +651,7 @@ export class ReplyRail {
     if (this.isBatchRunning()) {
       showToast("A bulk action is already running. Wait for it to finish.", "info");
       return Stream.make(
-        ReplyRailMessage.BatchCompleted({
+        ReplyRailMessage.CompletedBatch({
           kind,
           outcome: "refused",
           confirmed: 0,
@@ -631,7 +672,10 @@ export class ReplyRail {
                 try {
                   const summary = await run((progress) => {
                     if (!cancelled && !this.destroyed) {
-                      Queue.offerUnsafe(queue, ReplyRailMessage.BatchProgressUpdated({ progress }));
+                      Queue.offerUnsafe(
+                        queue,
+                        ReplyRailMessage.UpdatedBatchProgress({ progress: Option.some(progress) }),
+                      );
                     }
                   });
                   if (cancelled || this.destroyed) {
@@ -640,7 +684,7 @@ export class ReplyRail {
                   if (!summary) {
                     Queue.offerUnsafe(
                       queue,
-                      ReplyRailMessage.BatchCompleted({
+                      ReplyRailMessage.CompletedBatch({
                         kind,
                         outcome: "aborted",
                         confirmed: 0,
@@ -657,7 +701,7 @@ export class ReplyRail {
                     showToast(`${verb} ${summary.confirmed} ${noun}${skipped}`, "success");
                     Queue.offerUnsafe(
                       queue,
-                      ReplyRailMessage.BatchCompleted({
+                      ReplyRailMessage.CompletedBatch({
                         kind,
                         outcome: "ok",
                         confirmed: summary.confirmed,
@@ -672,7 +716,7 @@ export class ReplyRail {
                     );
                     Queue.offerUnsafe(
                       queue,
-                      ReplyRailMessage.BatchCompleted({
+                      ReplyRailMessage.CompletedBatch({
                         kind,
                         outcome: "failed",
                         confirmed: 0,
@@ -687,7 +731,7 @@ export class ReplyRail {
                     }
                     Queue.offerUnsafe(
                       queue,
-                      ReplyRailMessage.BatchCompleted({
+                      ReplyRailMessage.CompletedBatch({
                         kind,
                         outcome: "ok",
                         confirmed: 0,
@@ -724,7 +768,7 @@ export class ReplyRail {
     };
     this.applyTransform();
     this.refreshReplyCounts();
-    this.uiRoot.send(ReplyRailMessage.LoadDockRequested());
+    this.uiRoot.send(ReplyRailMessage.RequestedLoadDock());
   }
 
   destroy(): void {
@@ -753,17 +797,19 @@ export class ReplyRail {
 
   incrementBlocked(by = 1): void {
     if (this.destroyed) return;
-    this.uiRoot.send(ReplyRailMessage.BlockedIncremented({ by }));
+    this.uiRoot.send(ReplyRailMessage.IncrementedBlocked({ by }));
   }
 
   setProgress(progress: BatchProgress | null): void {
     if (this.destroyed) return;
-    this.uiRoot.send(ReplyRailMessage.BatchProgressUpdated({ progress }));
+    this.uiRoot.send(
+      ReplyRailMessage.UpdatedBatchProgress({ progress: Option.fromNullishOr(progress) }),
+    );
   }
 
   refreshReplyCounts(): void {
     if (this.destroyed) return;
-    this.uiRoot.send(ReplyRailMessage.RefreshCountsRequested());
+    this.uiRoot.send(ReplyRailMessage.RequestedRefreshCounts());
   }
 
   handleMouseMove(event: MouseEvent): void {
@@ -1030,7 +1076,7 @@ export class ReplyRail {
 }
 
 function mapDragFinished(event: { readonly x: number; readonly y: number }): ReplyRailMessageType {
-  return ReplyRailMessage.DragFinished({ x: event.x, y: event.y });
+  return ReplyRailMessage.FinishedDrag({ x: event.x, y: event.y });
 }
 
 function clampY(y: number, height: number, viewport: Size): number {
